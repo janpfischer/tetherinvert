@@ -1,6 +1,6 @@
 [project]
 name = "tetherinvert"
-version = "0.1.1"
+version = "0.1.2"
 description = "Tethered film scanning with a Scanlight, straight to 16-bit TIFF."
 readme = "README.md"
 license = "GPL-3.0-or-later"

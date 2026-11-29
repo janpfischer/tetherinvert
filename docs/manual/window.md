@@ -9,7 +9,7 @@ Everything happens in one window. Open it from the app, or with `tetherinvert gu
 | **1** | Rail | The steps of a roll, and at its foot Presets, Lightroom and the devices (below). |
 | **2** | Roll picker | The roll you are working on, with its preset: *Roll01 · Portra 400*. Switches to another roll in the folder, or to a new one. |
 | **3** | Live view tools | *Draw picture area*, and turning or mirroring what the camera sees. While calibrating also *Draw film base*. |
-| **4** | Live view | What the camera sees, under a dim framing light. The frame just scanned shows in its corner. |
+| **4** | Live view | What the camera sees, under a dim framing light while a session runs or the calibration wizard is open; otherwise the Scanlight is off. The frame just scanned shows in its corner. |
 | **5** | Strip | *Live*, then every frame of the roll. Click a frame to develop it. |
 | **6** | The step's column | Here Scan's: the next frame's number, *Scan*, the exposure and the session. Develop has its corrections here. |
 | **7** | Status bar | The last thing that happened, with its time, and **Log**. |

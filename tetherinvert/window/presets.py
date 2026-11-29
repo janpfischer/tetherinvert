@@ -472,6 +472,7 @@ class PresetsPart:
     def _init_presets(self) -> None:
         self._store = PresetStore()
         self._wizard: Optional[Wizard] = None  # the calibration wizard (wizard.py), while it is open
+        self._wizard_light: Optional[tuple] = IDLE_LIGHT  # its framing light (_update_framing)
         self._metered: Optional[QImage] = None  # the live view around the film base, from leaving W3: kept with the preset when it is saved
 
     def _calibrating(self) -> bool:
@@ -518,7 +519,6 @@ class PresetsPart:
             path = self._store.picture(preset.name)
             picture = QImage(str(path)) if path.exists() else None
         self.presets_page.show_preset(preset, picture if picture is not None and not picture.isNull() else None)
-        self.ask_framing.emit(IDLE_LIGHT if preset is None else preset.framing_light())
         self._show_light()
         self._update_buttons()
 
@@ -540,12 +540,11 @@ class PresetsPart:
             self._open_wizard(Wizard.recalibrate(preset), preset.framing_light())
 
     def _open_wizard(self, wizard: Wizard, light: tuple) -> None:
-        self._wizard = wizard
+        self._wizard, self._wizard_light = wizard, light
         self._metered = None
         if wizard.rect is not None:  # Recalibrate…: the preset's own rectangle
             self.view.rects["base"] = wizard.rect
             self.view.update()
-        self.ask_framing.emit(light)
         self.wizard_column.wizard_panel.load(wizard)
         self._go("presets")  # beside the live view, where the film base is drawn
         self._update_buttons()
@@ -644,8 +643,8 @@ class PresetsPart:
             self._close_wizard(None)
 
     def _close_wizard(self, saved: Optional[str]) -> None:
-        """Finish (the saved preset chosen, its framing light on) or Cancel (as before the wizard); back
-        to the list."""
+        """Finish (the saved preset chosen) or Cancel (as before the wizard); back to the list. The light
+        goes off unless a session runs."""
         self._wizard, self._metered = None, None
         if saved:
             self._reload_presets(saved)

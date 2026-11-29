@@ -826,7 +826,8 @@ def test_the_flat_field_step_offers_keep_only_with_a_flat_field_the_preset_can_u
 
 def test_a_roll_is_continued_from_scan_and_a_new_one_started_on_roll(tmp_path, monkeypatch):
     """Where its session was ended, a roll is continued, and its flat field is the session's first
-    step there too. A new roll is sent to Roll, for its name and metadata."""
+    step there too. A new roll is sent to Roll, for its name and metadata. The Scanlight is lit for
+    framing only while the session runs."""
     monkeypatch.setenv("TETHERINVERT_HOME", str(tmp_path / "home"))
     from tetherinvert.cli import main as cli
     from tetherinvert.window.mainwindow import MainWindow
@@ -837,20 +838,29 @@ def test_a_roll_is_continued_from_scan_and_a_new_one_started_on_roll(tmp_path, m
     window = MainWindow(sim=True)
     window.show()
     scan, page = window.scan_page, window.roll_page
+
+    def lit() -> tuple:
+        light = window._hardware._light
+        return light.color if light is not None else None
+
     try:
+        wait(app, lambda: window._hardware._light is not None)
         page.folder_edit.setText(str(rolls))
         page.roll_edit.setText("R")
         window._refresh_strip()
         window.rail.buttons["scan"].click()
+        assert lit() == (0, 0, 0, 0)  # no session: off
         assert scan.continue_button.isVisible() and scan.continue_button.isEnabled() and scan.to_roll_button.isHidden() and scan.end_button.isHidden()
         assert scan.flat_button.isHidden() and scan.keep_flat_button.isHidden()  # no session, no flat field's step
         scan.continue_button.click()
         assert window._session is not None and window._flat_pending() and window._step == "scan"
+        wait(app, lambda: lit() == window._session["preset"].framing_light(), 5)
         assert scan.end_button.isVisible() and scan.continue_button.isHidden() and scan.keep_flat_button.isVisible()
         scan.keep_flat_button.click()
         assert window._session["flatfield"] and scan.keep_flat_button.isHidden() and scan.scan_button.isVisible()
         scan.end_button.click()
         assert scan.continue_button.isVisible() and scan.end_button.isHidden()
+        wait(app, lambda: lit() == (0, 0, 0, 0), 5)
         # A name not taken yet: started on Roll.
         page.roll_edit.setText("Fresh")
         assert scan.continue_button.isHidden() and scan.to_roll_button.isVisible() and scan.to_roll_button.text() == "New roll on Roll…"
@@ -1604,6 +1614,86 @@ def test_frames_are_numbered_as_on_the_film_and_any_frame_can_be_rescanned(tmp_p
         window.scan_page.scan_button.click()
         assert asked[-1] == (0, False)
         assert (window.scan_page.scan_button.text(), window.scan_page.retake_button.text()) == ("Scan frame 2", "Retake frame 1")
+    finally:
+        window.close()
+        app.processEvents()
+
+
+def test_a_countdown_holds_the_scan_until_the_stand_is_still(tmp_path, monkeypatch):
+    monkeypatch.setenv("TETHERINVERT_HOME", str(tmp_path / "home"))
+    from tetherinvert.cli import main as cli
+    from tetherinvert.window.mainwindow import MainWindow
+
+    rolls, base = tmp_path / "scans", ",".join(str(v) for v in sim.BASE_ROI)
+    assert cli(["--sim", "calibrate", "Gold", "--base", base]) == 0
+    monkeypatch.setattr(MainWindow, "_confirm", lambda self, title, text: True)
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow(sim=True)
+    window.show()
+    asked = []
+    try:
+        window.ask_scan.disconnect(window._hardware.scan)  # what would be scanned, not the scan itself
+        window.ask_scan.connect(lambda folder, preset, retake, settings: asked.append((settings["number"], retake)))
+        window.roll_page.folder_edit.setText(str(rolls))
+        window.roll_page.roll_edit.setText("R")
+        Roll.start(rolls / "R", PresetStore().get("Gold"), flatfield=False)
+        for _ in range(2):
+            assert cli(["--sim", "scan", str(rolls / "R"), "--preset", "Gold"]) == 0
+        window._session = {"folder": str(rolls / "R"), "preset": PresetStore().get("Gold"), "flatfield": False, "flat": "none", "capturing": False, "problem": ""}
+        window._refresh_strip()
+        window._refresh_next()
+        window._update_buttons()
+        page = window.scan_page
+        assert not page.countdown.isHidden() and not page.countdown_box.isChecked() and not page.countdown_seconds.isEnabled()
+
+        # Off, Scan shoots at once.
+        page.scan_button.click()
+        assert asked == [(3, False)]
+
+        # On, nothing is shot until it has counted down; meanwhile only its Cancel can be pressed.
+        page.countdown_box.setChecked(True)
+        page.countdown_seconds.setValue(2)
+        page.scan_button.click()
+        assert asked == [(3, False)] and window._countdown_timer.isActive() and window.view.countdown == 2
+        assert (page.scan_button.text(), page.retake_button.text()) == ("Cancel (2)", "Retake frame 2")
+        assert not page.retake_button.isEnabled() and not page.next_plus.isEnabled() and not page.end_button.isEnabled()
+        window._count_down()
+        assert asked == [(3, False)] and page.scan_button.text() == "Cancel (1)" and window.view.countdown == 1
+        window._count_down()
+        assert asked == [(3, False), (3, False)] and not window._countdown_timer.isActive() and window.view.countdown is None
+        assert page.scan_button.text() == "Scan frame 3" and page.next_plus.isEnabled()
+
+        # Cancelled by a click, by Space, and by leaving Scan: nothing is shot.
+        page.scan_button.click()
+        page.scan_button.click()
+        assert not window._countdown_timer.isActive() and window.view.countdown is None and page.scan_button.text() == "Scan frame 3"
+        window.activateWindow()  # shortcuts fire only in the active window
+        assert QTest.qWaitForWindowActive(window)
+        QTest.keyClick(window, Qt.Key.Key_Space)
+        assert window._countdown is not None
+        QTest.keyClick(window, Qt.Key.Key_Space)
+        assert window._countdown is None
+        page.scan_button.click()
+        window.rail.buttons["finish"].click()
+        assert window._countdown is None and not window._countdown_timer.isActive()
+        assert len(asked) == 2
+
+        # Replace frame 1: asked first, then counted down.
+        window._show(1)
+        window.frame_page.rescan_button.click()
+        page.scan_button.click()
+        assert len(asked) == 2 and page.scan_button.text() == "Cancel (2)"
+        window._count_down()
+        window._count_down()
+        assert asked[-1] == (1, False)
+
+        # Kept for the next start.
+        window._remember()
+        again = MainWindow(sim=True)
+        try:
+            assert again.scan_page.countdown_box.isChecked() and again.scan_page.countdown_seconds.value() == 2
+        finally:
+            again.close()
     finally:
         window.close()
         app.processEvents()

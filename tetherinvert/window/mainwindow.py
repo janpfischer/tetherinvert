@@ -46,7 +46,7 @@ from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import QApplication, QHBoxLayout, QMainWindow, QMessageBox, QStackedWidget, QVBoxLayout, QWidget
 
 from ..session import Preset, Roll
-from ..workers import Hardware, Renderer
+from ..workers import LIGHT_OFF, Hardware, Renderer
 from . import style
 from .develop import DevelopColumn, DevelopPart, FramePage, NoFramePage
 from .devices import DevicesPanel, DevicesPart
@@ -118,6 +118,7 @@ class MainWindow(RollPart, ScanPart, FramesPart, DevelopPart, FinishPart, Preset
         self._settings = QSettings("tetherinvert", "tetherinvert-sim" if sim else "tetherinvert")
         self._busy = False  # the hardware thread is at a job
         self._pending = 0  # jobs of the render thread not finished yet
+        self._framing: Optional[tuple] = LIGHT_OFF  # the framing light last asked of the hardware thread
         self._step = "roll"  # the step shown (rail.STEPS, or presets)
         parts = (
             self._init_roll, self._init_scan, self._init_frames, self._init_develop, self._init_finish, self._init_presets, self._init_devices,
@@ -358,6 +359,8 @@ class MainWindow(RollPart, ScanPart, FramesPart, DevelopPart, FinishPart, Preset
         roll.negative_box.setChecked(s.value("negative", "false") == "true")
         roll.crop_box.setChecked(s.value("crop", "false") == "true")
         roll.compare_box.setChecked(s.value("compare", "false") == "true")
+        self.scan_page.countdown_box.setChecked(s.value("countdown", "false") == "true")
+        self.scan_page.countdown_seconds.setValue(int(s.value("countdown_seconds", 3)))
         self.lightroom_panel.lightroom_scans.setChecked(s.value("lightroom_scans", "true") == "true")
         self.lightroom_panel.lightroom_prints.setChecked(s.value("lightroom_prints", "true") == "true")
         for key in ("base", "picture"):
@@ -376,6 +379,8 @@ class MainWindow(RollPart, ScanPart, FramesPart, DevelopPart, FinishPart, Preset
         s.setValue("negative", "true" if roll.negative_box.isChecked() else "false")
         s.setValue("crop", "true" if roll.crop_box.isChecked() else "false")
         s.setValue("compare", "true" if roll.compare_box.isChecked() else "false")
+        s.setValue("countdown", "true" if self.scan_page.countdown_box.isChecked() else "false")
+        s.setValue("countdown_seconds", self.scan_page.countdown_seconds.value())
         s.setValue("lightroom_scans", "true" if self.lightroom_panel.lightroom_scans.isChecked() else "false")
         s.setValue("lightroom_prints", "true" if self.lightroom_panel.lightroom_prints.isChecked() else "false")
         s.setValue("turn", self._orientation["turn"])
@@ -403,6 +408,8 @@ class MainWindow(RollPart, ScanPart, FramesPart, DevelopPart, FinishPart, Preset
         """Show a step's page. Only `_show` and `_go` call it: a frame shown is Develop's, and
         Develop shows a frame whenever the roll has one. Presets is the list, or the workspace while the
         wizard is open: the film base is drawn on the live view."""
+        if step != "scan" and self._countdown is not None:  # nothing is shot unseen
+            self._cancel_countdown()
         self._step = step
         wizard = step == "presets" and self._calibrating()
         pages = {"roll": self.roll_page, "finish": self.finish_page, "presets": self.presets_page}
@@ -437,7 +444,7 @@ class MainWindow(RollPart, ScanPart, FramesPart, DevelopPart, FinishPart, Preset
         state = Roll.state(folder)
         roll = Roll.open(folder) if state == "existing" else None
         now = Now(
-            idle=not self._busy,
+            idle=not self._busy and self._countdown is None,  # a countdown holds everything but its Cancel
             in_session=self._in_session(),
             flat_pending=self._flat_pending(),
             calibrating=self._calibrating(),
@@ -448,6 +455,7 @@ class MainWindow(RollPart, ScanPart, FramesPart, DevelopPart, FinishPart, Preset
             has_frames=roll is not None and bool(roll.frames),
             has_raws=self._has_raws(),
         )
+        self._update_framing(now)
         self._update_roll_page(now)
         self._update_scan_page(now)
         self._update_finish_page(now)
@@ -457,6 +465,15 @@ class MainWindow(RollPart, ScanPart, FramesPart, DevelopPart, FinishPart, Preset
         self._update_devices()
         self._update_help(now)
         self._update_rail()
+
+    def _update_framing(self, now: Now) -> None:
+        """The Scanlight lit for framing only while it is framed by: in a session at its preset's level,
+        in the calibration wizard at the wizard's; off otherwise.
+        Asked of the hardware thread only when it changes."""
+        light = self._session_preset().framing_light() if now.in_session else self._wizard_light if now.calibrating else LIGHT_OFF
+        if light != self._framing:
+            self._framing = light
+            self.ask_framing.emit(light)
 
     def _confirm(self, title: str, text: str) -> bool:
         """A yes-or-no question. Every question to the operator is a method of its own, so the tests can answer it."""

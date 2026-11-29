@@ -358,7 +358,8 @@ class Strip(QListWidget):
 
 class LiveView(QWidget):
     """Shows the camera's live view and lets the two rectangles be drawn with the mouse. After a
-    scan, the new frame sits in a corner (the inset) while the film is advanced."""
+    scan, the new frame sits in a corner (the inset) while the film is advanced; before one, the
+    seconds of a countdown are counted over the middle."""
 
     changed = Signal()
     inset_clicked = Signal(int)
@@ -375,6 +376,7 @@ class LiveView(QWidget):
         self._best_focus = 0.0
         self.focus = 0.0
         self.inset: Optional[tuple[int, QImage]] = None  # frame number and its picture
+        self.countdown: Optional[int] = None  # the seconds left before a scan, while it counts down
         # The picture is shown turned as the frames will be stored; the rectangles stay in the
         # camera's frame (orient.py), so they are turned for drawing and back when drawn.
         self.orientation: dict = dict(orient.UPRIGHT)
@@ -398,6 +400,10 @@ class LiveView(QWidget):
 
     def set_inset(self, inset: Optional[tuple[int, QImage]]) -> None:
         self.inset = inset
+        self.update()
+
+    def set_countdown(self, seconds: Optional[int]) -> None:
+        self.countdown = seconds
         self.update()
 
     def _inset_area(self) -> Optional[QRectF]:
@@ -498,6 +504,20 @@ class LiveView(QWidget):
             painter.setPen(QPen(QColor("#f0f0f0"), 1))
             painter.drawRect(inset)
             painter.drawText(inset.topLeft() + QPointF(0, -5), f"Frame {paths.label(self.inset[0])} · click, or hold Tab")
+        if self.countdown is not None:  # large, to be read from a step back from the stand
+            size = area.height() / 3
+            disc = QRectF(0, 0, size * 1.5, size * 1.5)
+            disc.moveCenter(area.center())
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(0, 0, 0, 140))
+            painter.drawEllipse(disc)
+            font = QFont(self.font())
+            font.setPixelSize(max(int(size), 12))
+            font.setBold(True)
+            painter.setFont(font)
+            painter.setPen(QColor("#f0f0f0"))
+            painter.drawText(disc, Qt.AlignmentFlag.AlignCenter, str(self.countdown))
 
     def _fraction(self, position: QPointF) -> QPointF:
         area = self._area()

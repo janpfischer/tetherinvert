@@ -41,7 +41,10 @@ Frames are numbered as on the film, and the files are named after it: `Roll01_00
 4. Every frame appears in the strip. *to print* means it has no up-to-date print yet (see
    [Finishing the roll](finishing.md#prints)).
 5. **Retake frame 00** shoots the last frame again, for example after the strip moved.
-6. The rail's **Scan** counts the frames scanned.
+6. **Countdown**: ticked, Scan waits the seconds set beside it (3 by default) before it shoots, so the
+   stand stops shaking from the click. The seconds count down large over the live view; the button reads
+   **Cancel (3)**, and a click or **Space** stops it. Leaving Scan stops it too.
+7. The rail's **Scan** counts the frames scanned.
 
 The live view stays up while the frame is written, so you can go straight on to the next. On the
 author's rig a 36-frame roll took 11 minutes, advancing the film by hand included.

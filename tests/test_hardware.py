@@ -119,6 +119,7 @@ def bench(monkeypatch):
 
 def test_a_scanlight_lost_during_live_view_leaves_the_camera_alone_and_is_found_again(bench):
     bench.tick()
+    bench.hardware.set_framing(workers.IDLE_LIGHT)
     assert bench.said["devices"][-1] == ("Fake Camera", "Fake Scanlight")
     bench.rig.plugged["light"] = False
     bench.tick(1.0, times=4)  # the light is asked every 3 s

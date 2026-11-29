@@ -16,8 +16,10 @@ from __future__ import annotations
 from pathlib import Path
 from typing import TYPE_CHECKING, Optional
 
-from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QButtonGroup, QDialog, QHBoxLayout, QLabel, QLineEdit, QPushButton, QToolButton, QVBoxLayout, QWidget
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtWidgets import (
+    QButtonGroup, QCheckBox, QDialog, QHBoxLayout, QLabel, QLineEdit, QPushButton, QSpinBox, QToolButton, QVBoxLayout, QWidget,
+)  # fmt: skip
 
 from .. import paths
 from ..kinds import EXPOSURES, KINDS
@@ -117,6 +119,21 @@ class ScanColumn(QWidget):
         self.scan_button.setMinimumHeight(44)
         self.scan_button.setToolTip("Space")
         self.retake_button = QPushButton("Retake last frame")
+        # Scan waits a few seconds before it shoots: the click (or Space) shakes the stand.
+        self.countdown = QWidget()
+        countdown_row = QHBoxLayout(self.countdown)
+        countdown_row.setContentsMargins(0, 0, 0, 0)
+        self.countdown_box = QCheckBox("Countdown")
+        self.countdown_seconds = QSpinBox()
+        self.countdown_seconds.setRange(1, 10)
+        self.countdown_seconds.setValue(3)
+        self.countdown_seconds.setSuffix(" s")
+        self.countdown_seconds.setEnabled(False)
+        self.countdown_box.toggled.connect(self.countdown_seconds.setEnabled)
+        countdown_row.addWidget(self.countdown_box)
+        countdown_row.addWidget(self.countdown_seconds)
+        countdown_row.addStretch(1)
+        self.countdown.setToolTip("Scan waits this long before it shoots, so the stand stops shaking from the click. Space or a click cancels.")
         self.exposure_label = style.label("…")
         self.exposure_label.setToolTip("What the camera is set to now")
         self.session_label = style.label()
@@ -140,6 +157,7 @@ class ScanColumn(QWidget):
         column.addWidget(self.film_back)
         column.addWidget(self.scan_button)
         column.addWidget(self.retake_button)
+        column.addWidget(self.countdown)
         column.addSpacing(14)
         column.addWidget(style.label("Exposure", "heading"))
         column.addWidget(self.exposure_label)
@@ -164,6 +182,11 @@ class ScanPart:
         self._rescan: Optional[tuple] = None  # what Develop's Rescan frame F does: set with its label (_update_scan_buttons)
         self._flat_now: tuple = ()  # what the flat field's button and Cancel do: set with their labels (_update_scan_buttons)
         self._film_back = False  # the flat field is in: the film goes back in before this session's first frame
+        self._countdown: Optional[int] = None  # the seconds left before a scan is shot, while it counts down
+        self._counted: Optional[tuple] = None  # (number, retake) of the scan counted down to
+        self._countdown_timer = QTimer(self)
+        self._countdown_timer.setInterval(1000)
+        self._countdown_timer.timeout.connect(self._count_down)
 
     def _show_session(self, flat_note: str) -> None:
         """The session's flat field is settled (the Roll part's `_settle_flat`): what it scans with,
@@ -203,6 +226,9 @@ class ScanPart:
         """((label, enabled, action) for Scan, the same for the button under it), from the
         session, what is shown, the rescan target and the counter."""
         nothing = lambda: None  # noqa: E731
+        if self._countdown is not None:  # a click (or Space) stops it; the button under it keeps its label, disabled
+            under = self._actions[1][0] if self._actions else "Retake last frame"
+            return (f"Cancel ({self._countdown})", True, self._cancel_countdown), (under, False, nothing)
         if self._prompt is not None and self._prompt[0] == "scan":  # own-rgb: a shot waits for the operator to set the light
             letter, ready = self._prompt[1], not self._busy
             return (f"Shoot: {EXPOSURES[letter].name} only", ready, self.ask_shoot.emit), ("Cancel frame", ready, self._cancel_prompt)
@@ -229,7 +255,8 @@ class ScanPart:
         if self._shown == LIVE or self._shown not in self._taken or self._strip_roll != self._session_folder():
             return None
         shown = self._shown
-        return f"Rescan frame {paths.label(shown)}", not self._flat_pending() and not self._busy, lambda: self._start_rescan(shown)
+        ready = not self._flat_pending() and not self._busy and self._countdown is None
+        return f"Rescan frame {paths.label(shown)}", ready, lambda: self._start_rescan(shown)
 
     def _flat_actions(self) -> tuple:
         """((label, enabled, action) for the flat field's button, the same for Cancel flat field or
@@ -338,10 +365,41 @@ class ScanPart:
         self._update_scan_buttons()
 
     def _send(self, number: Optional[int], retake: bool) -> None:
-        """Hand the scan to the hardware thread, with the number that was on the button."""
-        self._refresh_next()
+        """The scan, with the number that was on the button: shot now, or after the countdown."""
         self._go("scan")  # what is shot has to be seen, from whichever step Space was pressed
         self.view.set_inset(None)
+        if not self.scan_page.countdown_box.isChecked():
+            self._shoot(number, retake)
+            return
+        self._countdown, self._counted = self.scan_page.countdown_seconds.value(), (number, retake)
+        self.view.set_countdown(self._countdown)
+        self._countdown_timer.start()
+        self._say(f"Scanning in {self._countdown} s…")
+        self._update_buttons()
+
+    def _count_down(self) -> None:
+        self._countdown -= 1
+        if self._countdown > 0:
+            self.view.set_countdown(self._countdown)
+            self._update_scan_buttons()
+            return
+        counted = self._counted
+        self._stop_countdown()
+        self._shoot(*counted)
+
+    def _cancel_countdown(self) -> None:
+        self._stop_countdown()
+        self._say("Countdown cancelled.")
+        self._update_buttons()
+
+    def _stop_countdown(self) -> None:
+        self._countdown_timer.stop()
+        self._countdown = self._counted = None
+        self.view.set_countdown(None)
+
+    def _shoot(self, number: Optional[int], retake: bool) -> None:
+        """Hand the scan to the hardware thread."""
+        self._refresh_next()
         self._remember()
         rect = self.view.rects["picture"]
         settings = {
@@ -498,7 +556,7 @@ class ScanPart:
             page.flat_problem: step and bool(problem), page.keep_flat_button: step and kept is not None, page.keep_flat_note: step and kept is not None,
             page.without_button: step, page.without_note: step,
             page.counter_heading: scanning and number is not None, page.counter: scanning and number is not None,
-            page.film_back: scanning and self._film_back, page.scan_button: not step, page.retake_button: not step,
+            page.film_back: scanning and self._film_back, page.scan_button: not step, page.retake_button: not step, page.countdown: not step,
             page.end_button: now.in_session, page.to_roll_button: out and not resuming, page.continue_button: resuming,
         }  # fmt: skip
         for widget, visible in shown.items():  # whatever goes is hidden before the other is shown (else the window can grow past the screen)

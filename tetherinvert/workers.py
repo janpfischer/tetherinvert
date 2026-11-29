@@ -48,6 +48,7 @@ from .kinds import EXPOSURES, KINDS
 from .sim import film_removed, set_by_hand
 
 IDLE_LIGHT = (30, 30, 30, 0)  # for framing before any preset exists
+LIGHT_OFF = (0, 0, 0, 0)  # no session and no calibration: nothing to frame
 NOT_CONNECTED = "not connected"
 LIGHT_CHECK_S = 3.0  # how often an idle Scanlight is asked whether it still answers: nothing else notices a pulled cable
 LIGHT_CHECK_TIMEOUT_S = 0.5  # a live light answers in milliseconds; live view waits this long for a silent one
@@ -94,7 +95,7 @@ class Hardware(QObject):
         self._card_check: Optional[float] = None
         self._missed = 0
         self._next_light_check = 0.0
-        self._framing: Optional[tuple] = IDLE_LIGHT  # None: an own light's preset, nothing is sent
+        self._framing: Optional[tuple] = LIGHT_OFF  # None: an own light's preset, nothing is sent
         self._frame_scan = None  # an own-rgb frame between its shots (session.FrameScan)
         self._flat: Optional[dict] = None  # an own-rgb flat field between its shots: folder, preset, planes, worked
         # Set by the window's Stop, straight from its thread: this thread is busy calibrating then,

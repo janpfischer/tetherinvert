@@ -2327,6 +2327,7 @@ def test_frames_and_prints_are_named_as_on_the_film():
     assert prints_line([3], [5, 6], [7]) == (
         "Frame 3 changed since it was printed. Frames 5 and 6 have no print yet. Frame 7 is not ready to print: not rendered yet. 16-bit TIFF into prints/."
     )
+    assert prints_line([], [], [], [1, 2], jpeg=True) == "Frames 1 and 2 need their JPEG written. 16-bit TIFF into prints/, sRGB JPEG into prints-jpeg/."
 
 
 def test_the_prints_are_made_on_finish_and_its_count_follows_them(tmp_path, monkeypatch):
@@ -2355,6 +2356,26 @@ def test_the_prints_are_made_on_finish_and_its_count_follows_them(tmp_path, monk
         wait(app, lambda: shown() == ("2 / 2", "Every print is up to date. 16-bit TIFF into prints/.", "Prints up to date", False))
         assert steps == [(1, 2), (2, 2)]  # told after each print, not only at the end
         assert page.prints_meter.fraction == 1.0 and window.rail.buttons["develop"].badge == ""
+        # JPEGs, kept for the roll: the prints are current, so only their JPEGs are due.
+        assert not page.jpeg_box.isChecked() and not page.jpeg_quality.isEnabled() and not page.jpeg_edge.isEnabled()
+        assert (page.jpeg_quality.value(), page.jpeg_edge.currentText()) == (90, "Full size")
+        page.jpeg_box.click()
+        assert Roll.open(rolls / "R").jpeg == {"on": True} and page.jpeg_quality.isEnabled() and page.jpeg_edge.isEnabled()
+        both = "16-bit TIFF into prints/, sRGB JPEG into prints-jpeg/."
+        assert shown() == ("0 / 2", f"Frames 1 and 2 need their JPEG written. {both}", "Print 2 frames", True)
+        page.jpeg_quality.setValue(80)
+        page.jpeg_edge.activated.emit(page.jpeg_edge.findData(2048))
+        assert Roll.open(rolls / "R").jpeg == {"on": True, "quality": 80, "edge": 2048}
+        page.print_button.click()
+        wait(app, lambda: shown() == ("2 / 2", f"Every print is up to date. {both}", "Prints up to date", False))
+        assert "Wrote 2 JPEGs." in window.log_bar.text() and len(list((rolls / "R" / "prints-jpeg").glob("*.jpg"))) == 2
+        Roll.open(rolls / "R").set_jpeg({"edge": 2500})  # from the command line: shown though the box does not offer it
+        window._refresh_strip()
+        assert page.jpeg_edge.currentText() == "2500 px" and Roll.open(rolls / "R").jpeg["edge"] == 2500
+        Roll.open(rolls / "R").set_jpeg({"on": False})
+        window._refresh_strip()
+        window._update_buttons()
+        assert not page.jpeg_box.isChecked() and not page.jpeg_quality.isEnabled() and page.jpeg_quality.value() == 80
         window._set_edits(1, {**invert.NEUTRAL, "d": 2})  # corrected since it was printed
         window._save_edits()
         assert shown() == ("1 / 2", "Frame 1 changed since it was printed. 16-bit TIFF into prints/.", "Print 1 frame", True)
@@ -2390,7 +2411,7 @@ def test_edit_on_finish_opens_the_roll_form_and_what_is_saved_there_shows_on_fin
         window.roll_page.roll_edit.setText("R")
         window._refresh_strip()
         window.rail.buttons["finish"].click()
-        assert page.metadata_values["camera"].text() == "—" and page.metadata_note.text() == "Written into every TIFF of the roll."
+        assert page.metadata_values["camera"].text() == "—" and page.metadata_note.text() == "Written into every TIFF and JPEG of the roll."
         assert page.path_label.toolTip() == str(rolls / "R")
         page.edit_button.click()
         wait(app, lambda: form.edits["camera"].hasFocus(), 10)  # the box it is in has the focus for it

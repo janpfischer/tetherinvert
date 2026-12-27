@@ -34,7 +34,7 @@ from .. import metadata, paths
 from ..flatfield import FILE as FLAT_FILE
 from ..flatfield import FlatField
 from ..kinds import KINDS
-from ..session import Preset, Roll, frame_tiffs
+from ..session import Preset, Roll, frame_pictures
 from ..workers import NOT_CONNECTED
 from . import style
 from .metaedit import RECENT, RollForm
@@ -129,7 +129,7 @@ class RollPage(QWidget):
 
         about, about_column = style.panel("Metadata")
         self.metadata_panel = about  # Edit… on Finish shows it
-        about_column.addWidget(style.label("Every field is optional. Written into every TIFF of the roll (scans/, prints/, negative/).", "muted"))
+        about_column.addWidget(style.label("Every field is optional. Written into every TIFF and JPEG of the roll (scans/, prints/, prints-jpeg/, negative/).", "muted"))
         self.metadata_form = RollForm()
         about_column.addWidget(self.metadata_form)
 
@@ -369,7 +369,7 @@ class RollPart:
         form.set_recent(self._recent())
         if state == "existing":
             roll = Roll.open(folder)
-            form.set_files(sum(len(frame_tiffs(roll, frame)) for frame in roll.frames))
+            form.set_files(sum(len(frame_pictures(roll, frame)) for frame in roll.frames))
         else:
             preset = self._preset()
             roll = Roll(folder, preset=asdict(preset)) if folder is not None and preset is not None else None
@@ -556,7 +556,7 @@ class RollPart:
         self._update_metadata_save()
         if fields == roll.metadata:
             return
-        files = sum(len(frame_tiffs(roll, frame)) for frame in roll.frames)
+        files = sum(len(frame_pictures(roll, frame)) for frame in roll.frames)
         roll.set_metadata(fields)
         self._remember_recent(fields)
         self._say(f"Roll {roll.name}: metadata saved" + (f"; writing it into {files} file{'s' if files != 1 else ''}…" if files else "."))

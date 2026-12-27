@@ -125,6 +125,7 @@ or Lightroom behave.
 | `flatfield.py` | The picture of the bare light, and dividing scans by it |
 | `invert.py` | Measuring the frame, the flat positive, the bases and the corrections |
 | `tiffio.py` | 16-bit TIFF with a generated ICC profile and an XMP packet |
+| `jpegio.py` | A print's JPEG: sRGB, made smaller if asked, with its profile and XMP |
 | `metadata.py` | Roll and frame metadata: the fields and the XMP |
 | `contact.py` | The contact sheet: formats, layout, pictures, drawing, PDF and PNG |
 | `session.py` | Presets, rolls, scanning, rendering, prints |

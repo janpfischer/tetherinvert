@@ -534,7 +534,7 @@ def main() -> None:
         rail["finish"].click()
         wait(lambda: finish.sheet_count.text().endswith("page"))
         settle(1.0)
-        shot("finish-1-page", window, [[finish.prints_count, finish.prints_meter, finish.prints_line, finish.print_button], finish.contact_button,
+        shot("finish-1-page", window, [[finish.prints_count, finish.prints_meter, finish.prints_line, finish.jpeg_box, finish.jpeg_edge, finish.print_button], finish.contact_button,
                                        list(finish.sheet_options.values()), finish.edit_button, [finish.roll_button, finish.clean_button], finish.sheet_pages],
              width=2000)  # fmt: skip
         finish.print_button.click()

@@ -10,6 +10,9 @@ from pathlib import Path
 # flat positive, the master every print is made from (the scans, watched while scanning), the
 # optional linear negative, and the prints.
 FOLDERS = {"flat": "scans", "linear": "negative", "print": "prints"}
+# The prints as JPEG, when the roll writes them: beside prints/, not in it, as Lightroom would
+# import a .tif and a .jpg of one name as two photos.
+JPEG_FOLDER = "prints-jpeg"
 
 
 def home() -> Path:
@@ -75,3 +78,8 @@ def contact_page(first: Path, page: int) -> Path:
 def tiff(roll: Place, number: int, kind: str) -> Path:
     """The TIFF of a frame: "flat", "linear" or "print". It exists only if it was written."""
     return Path(roll.folder) / FOLDERS[kind] / f"{stem(roll.name, number)}.tif"
+
+
+def jpeg(roll: Place, number: int) -> Path:
+    """The JPEG of a frame's print. It exists only if it was written."""
+    return Path(roll.folder) / JPEG_FOLDER / f"{stem(roll.name, number)}.jpg"

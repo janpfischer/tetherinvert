@@ -89,10 +89,13 @@ tone at 75 %, no contrast curve. Tagged gamma 2.2.
 **The print** (`prints/`). The flat scan developed with the frame's base and corrections, at full
 size, the same way as the picture on screen.
 
+**The print as JPEG** (`prints-jpeg/`, if chosen on Finish). The same print in 8 bits for sharing:
+converted to sRGB, at the quality and size chosen, with the same metadata.
+
 **The linear negative** (`negative/`, if chosen). The merged exposures as the sensor recorded them: no
 white balance, no inversion. Tagged gamma 1.0.
 
-All are 16-bit TIFFs, losslessly compressed, with an ICC profile (sRGB primaries; ProPhoto, for
+The TIFFs are 16-bit, losslessly compressed, with an ICC profile (sRGB primaries; ProPhoto, for
 stronger colour, from the command line: `tetherinvert render <roll> --primaries prophoto`), and the
 roll's [metadata](metadata.md). The primaries are a convention, not a measurement of the light and
 sensor.

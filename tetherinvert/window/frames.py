@@ -21,7 +21,7 @@ from PySide6.QtGui import QImage
 from PySide6.QtWidgets import QApplication, QComboBox, QLineEdit, QPlainTextEdit, QWidget
 
 from .. import development, invert, orient, paths
-from ..session import SHEET_DEFAULTS, Roll, delete_frame, frame_files, has_raws
+from ..session import JPEG_DEFAULTS, SHEET_DEFAULTS, Roll, delete_frame, frame_files, has_raws
 from .develop import BASE_LABELS
 from .viewer import KEYS, LIVE, THUMB_EDGE, Request, saturation_key, summary
 
@@ -128,6 +128,7 @@ class FramesPart:
         options = roll.sheet_options() if roll is not None else SHEET_DEFAULTS
         for key, action in self.finish_page.sheet_options.items():
             action.setChecked(options[key])
+        self._show_jpeg_options(roll.jpeg_options() if roll is not None else JPEG_DEFAULTS)
         self._frame_metadata = {f.number: f.metadata for f in frames}
         captions, self._due = {}, len(self._developments.due)
         for frame in frames:

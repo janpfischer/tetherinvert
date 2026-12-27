@@ -559,7 +559,11 @@ class Renderer(QObject):
                 written = write_prints(Roll.open(Path(folder)), lambda done, total: self.print_step.emit(folder, done, total))
             except PrintsError as exc:
                 written, problem = exc.written, str(exc)
-            self.done.emit(f"Wrote {len(written)} print{'s' if len(written) != 1 else ''}.")
+            prints, jpegs = sum(f.suffix == ".tif" for f in written), sum(f.suffix == ".jpg" for f in written)
+            count = lambda n, word: f"{n} {word}{'s' if n != 1 else ''}"  # noqa: E731
+            said = [count(prints, "print")] if prints or not jpegs else []  # "Wrote 0 prints." when nothing was
+            said += [count(jpegs, "JPEG")] if jpegs else []
+            self.done.emit(f"Wrote {' and '.join(said)}.")
             if problem:
                 self.failed.emit(problem)
         except Exception as exc:

@@ -6,7 +6,7 @@ RAW files are not needed.
 
 ![The Finish page, its parts numbered](img/finish-1-page.png)
 
-1. **Prints**: how many are up to date, which are not, and the button that prints them.
+1. **Prints**: how many are up to date, which are not, the [JPEG](#jpeg) options, and the button that prints them.
 2. **Write contact sheet**.
 3. Its options, **Film rebate** and **Sprocket holes**.
 4. **Edit…** the roll's metadata, shown here as it is in the files.
@@ -22,6 +22,22 @@ since they were printed, which have no print yet and which are still being rende
 
 Click **Print 6 frames**: every frame without an up-to-date print is printed into `prints/`, as a
 16-bit TIFF.
+
+### JPEG
+
+Tick **Also as JPEG** to get every print as a JPEG too, in `prints-jpeg/`, for sharing. Each JPEG
+is written with its print, from the same pixels. It is converted to sRGB, the colour space most
+programs and websites expect, and carries the same metadata. Two options sit beside the box:
+
+- **Quality**, 1 to 100 (90 by default). Higher keeps more of the grain, in a larger file.
+- **Long side**: *Full size*, or at most 4096, 3000, 2048 or 1600 px. A smaller print is not
+  enlarged.
+
+The JPEG options are kept for the roll. Tick the box, or change an option, and the JPEGs are due:
+the line says which frames *need their JPEG written*, and **Print** writes only those JPEGs, from
+the prints already on disk. While the box is off, prints are written without a JPEG. A JPEG left
+from earlier then shows an older print, and is written again once the box is on. From the command
+line: `tetherinvert prints <roll> --jpeg --jpeg-quality 85 --jpeg-edge 3000`.
 
 <img src="img/finish-2-printed.png" width="692" alt="Prints: 6 / 6, Prints up to date">
 

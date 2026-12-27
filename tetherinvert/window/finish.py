@@ -1,5 +1,5 @@
-"""The Finish step: the roll's prints, written in a batch (Develop's corrections, development.py); the
-contact sheet (contact.py), every page of it shown as it will be written, and written on the render
+"""The Finish step: the roll's prints, written in a batch (Develop's corrections, development.py), and
+their JPEGs with their options, kept for the roll; the contact sheet (contact.py), every page of it shown as it will be written, and written on the render
 thread and opened when done; the roll's metadata, edited on Roll; rendering the roll again from its
 RAW files, and deleting them. The camera is not needed.
 
@@ -13,9 +13,9 @@ from __future__ import annotations
 from pathlib import Path
 from typing import TYPE_CHECKING, Optional, Sequence
 
-from PySide6.QtCore import QRectF, QSize, Qt, QTimer, QUrl
+from PySide6.QtCore import QRectF, QSignalBlocker, QSize, Qt, QTimer, QUrl
 from PySide6.QtGui import QColor, QDesktopServices, QImage, QPainter, QPen
-from PySide6.QtWidgets import QCheckBox, QGridLayout, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QCheckBox, QComboBox, QGridLayout, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QSpinBox, QVBoxLayout, QWidget
 
 from .. import contact, metadata, paths
 from ..session import Roll, clean_raws, has_raws
@@ -36,6 +36,7 @@ SHOWN_FIELDS = (
     ("keywords", "Keywords"), ("notes", "Notes"),
 )  # fmt: skip
 WIDE_FIELDS = {"keywords", "notes"}
+JPEG_EDGES = (0, 4096, 3000, 2048, 1600)  # px on the long side the JPEG box offers; 0: full size. Another one set on the command line is added
 
 
 def frames_text(numbers: Sequence[int]) -> str:
@@ -53,20 +54,27 @@ def frames_text(numbers: Sequence[int]) -> str:
     return ("Frames " if len(numbers) > 1 else "Frame ") + listed
 
 
-def prints_line(changed: Sequence[int], unprinted: Sequence[int], waiting: Sequence[int]) -> str:
+def prints_line(changed: Sequence[int], unprinted: Sequence[int], waiting: Sequence[int], jpegs: Sequence[int] = (), jpeg: bool = False) -> str:
     """What the prints panel says of a roll with frames: the frames whose print is out of date, the
-    frames without one, the frames that cannot be printed yet (not rendered)."""
+    frames without one, the frames that cannot be printed yet (not rendered), the frames whose print
+    is current but not its JPEG; and where they go, with `jpeg` when the roll writes JPEGs."""
     one = lambda numbers, single, plural: single if len(numbers) == 1 else plural  # noqa: E731
     said = []
     if changed:
         said.append(f"{frames_text(changed)} changed since {one(changed, 'it was', 'they were')} printed.")
     if unprinted:
         said.append(f"{frames_text(unprinted)} {one(unprinted, 'has', 'have')} no print yet.")
+    if jpegs:
+        said.append(f"{frames_text(jpegs)} {one(jpegs, 'needs its', 'need their')} JPEG written.")
     if waiting:
         said.append(f"{frames_text(waiting)} {one(waiting, 'is', 'are')} not ready to print: not rendered yet.")
-    if not changed and not unprinted and not waiting:
+    if not changed and not unprinted and not jpegs and not waiting:
         said.append("Every print is up to date.")
-    return " ".join(said + ["16-bit TIFF into prints/."])
+    return " ".join(said + ["16-bit TIFF into prints/, sRGB JPEG into prints-jpeg/." if jpeg else "16-bit TIFF into prints/."])
+
+
+def edge_text(edge: int) -> str:
+    return f"{edge} px" if edge else "Full size"
 
 
 def shown_path(folder: Optional[Path]) -> str:
@@ -178,10 +186,27 @@ class FinishPage(QWidget):
         prints_column.addWidget(self.prints_meter)
         self.prints_line = style.label("", "muted")
         prints_column.addWidget(self.prints_line)
+        jpeg = QHBoxLayout()
+        self.jpeg_box = QCheckBox("Also as JPEG")
+        self.jpeg_box.setToolTip("Every print also as an sRGB JPEG, into prints-jpeg/: for sharing. Kept for the roll")
+        self.jpeg_quality = QSpinBox()
+        self.jpeg_quality.setRange(1, 100)
+        self.jpeg_quality.setPrefix("Quality ")
+        self.jpeg_quality.setKeyboardTracking(False)  # typed: stored once, on Enter or leaving the box
+        self.jpeg_quality.setToolTip("Higher keeps more of the grain, in a larger file. 90 is plenty for sharing")
+        self.jpeg_edge = QComboBox()
+        self.jpeg_edge.setToolTip("The JPEG's long side at most; a smaller print stays as it is")
+        for edge in JPEG_EDGES:
+            self.jpeg_edge.addItem(edge_text(edge), edge)
+        jpeg.addWidget(self.jpeg_box)
+        jpeg.addStretch(1)
+        jpeg.addWidget(self.jpeg_quality)
+        jpeg.addWidget(self.jpeg_edge)
+        prints_column.addLayout(jpeg)
         self.print_button = QPushButton()
         style.set_role(self.print_button, "primary")
         self.print_button.setMinimumHeight(40)
-        self.print_button.setToolTip("Write the print of every frame (prints/) that is missing or out of date")
+        self.print_button.setToolTip("Write the print of every frame (prints/) that is missing or out of date, and its JPEG")
         prints_column.addWidget(self.print_button)
 
         sheet, sheet_column = style.panel("Contact sheet")
@@ -201,7 +226,7 @@ class FinishPage(QWidget):
 
         about, about_column = style.panel()
         self.edit_button = QPushButton("Edit…")
-        self.edit_button.setToolTip("The roll's metadata on Roll, where it is saved into every TIFF of the roll")
+        self.edit_button.setToolTip("The roll's metadata on Roll, where it is saved into every TIFF and JPEG of the roll")
         about_column.addLayout(_heading("Roll metadata", self.edit_button))
         self.metadata_note = style.label("", "muted")
         about_column.addWidget(self.metadata_note)
@@ -357,6 +382,24 @@ class FinishPart:
         """Show a file in the program the system has for it: Preview, for the contact sheet."""
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
 
+    def _set_jpeg_option(self, key: str, value) -> None:
+        """A JPEG option, kept for the roll: the prints due follow it."""
+        folder = self._roll_folder()
+        if Roll.state(folder) == "existing":
+            Roll.open(folder).set_jpeg({key: value})
+        self._refresh_strip()
+        self._update_buttons()
+
+    def _show_jpeg_options(self, options: dict) -> None:
+        """The JPEG options as the roll has them; set without the signals that store them."""
+        page = self.finish_page
+        page.jpeg_box.setChecked(options["on"])
+        with QSignalBlocker(page.jpeg_quality):
+            page.jpeg_quality.setValue(options["quality"])
+        if page.jpeg_edge.findData(options["edge"]) < 0:  # set on the command line
+            page.jpeg_edge.addItem(edge_text(options["edge"]), options["edge"])
+        page.jpeg_edge.setCurrentIndex(page.jpeg_edge.findData(options["edge"]))
+
     def _set_sheet_option(self, key: str, on: bool) -> None:
         folder = self._roll_folder()
         if Roll.state(folder) == "existing":
@@ -422,13 +465,14 @@ class FinishPart:
         frames = list(self._developments) if here else []
         if frames:
             place = paths.Place(folder, self._strip_name)
-            due = self._developments.due
+            due, jpegs = self._developments.due, self._developments.jpeg_due
             printed = {n for n in frames if paths.tiff(place, n, "print").exists()}
             current = printed - due
             waiting = set(frames) - current - due
             page.prints_count.setText(f"{len(current)} / {len(frames)}")
             page.prints_meter.set_fraction(len(current) / len(frames))
-            page.prints_line.setText(prints_line(sorted(due & printed), sorted(due - printed), sorted(waiting)))
+            changed = due & printed - jpegs
+            page.prints_line.setText(prints_line(sorted(changed), sorted(due - printed), sorted(waiting), sorted(jpegs), page.jpeg_box.isChecked()))
         else:
             state = Roll.state(folder)
             name = Roll.open(folder).name if state == "existing" else folder.name if folder is not None else ""
@@ -451,7 +495,7 @@ class FinishPart:
         page = self.finish_page
         fields = now.roll.metadata if now.roll is not None else {}
         page.metadata_note.setText(
-            "Written into every TIFF of the roll." if now.roll is not None
+            "Written into every TIFF and JPEG of the roll." if now.roll is not None
             else "Written when its session starts; the fields are on Roll." if now.state == "new"
             else "No roll chosen."
         )  # fmt: skip
@@ -476,6 +520,9 @@ class FinishPart:
         page.roll_button.setText("Render roll again" + (f"  ({self._pending} rendering)" if self._pending else ""))
         page.clean_button.setEnabled(now.idle and self._pending == 0 and now.has_raws)
         page.contact_button.setEnabled(now.has_frames and not self._writing_sheet)
+        page.jpeg_box.setEnabled(now.roll is not None)
+        for widget in (page.jpeg_quality, page.jpeg_edge):
+            widget.setEnabled(now.roll is not None and page.jpeg_box.isChecked())
         rebate = page.sheet_options["rebate"]
         rebate.setEnabled(now.roll is not None)
         # Drawn on the rebate, on 135 only: elsewhere the box would change nothing on the sheet.

@@ -82,6 +82,20 @@ def frame_number(text: str) -> int:
         raise argparse.ArgumentTypeError(str(exc)) from None
 
 
+def jpeg_quality(text: str) -> int:
+    """A JPEG's quality, 1 to 100."""
+    if not text.isdigit() or not 1 <= int(text) <= 100:
+        raise argparse.ArgumentTypeError(f"{text!r} is not a JPEG quality: 1 to 100")
+    return int(text)
+
+
+def jpeg_edge(text: str) -> int:
+    """A JPEG's long side at most, in px; 0: full size."""
+    if not text.isdigit() or 0 < int(text) < 16:
+        raise argparse.ArgumentTypeError(f"{text!r} is not a long side: 0 (full size), or 16 px or more")
+    return int(text)
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="tetherinvert", description="Tethered film scanning with a Scanlight, straight to 16-bit TIFF.")
     parser.add_argument("--sim", action="store_true", help="use the simulated camera and light")
@@ -156,6 +170,9 @@ def build_parser() -> argparse.ArgumentParser:
     prints = commands.add_parser("prints", help="write every frame's print (prints/) that is missing or out of date")
     prints.add_argument("roll", type=Path)
     prints.add_argument("--match", action=argparse.BooleanOptionalAction, help="develop with points shared across the roll, so it matches (kept for the roll)")
+    prints.add_argument("--jpeg", action=argparse.BooleanOptionalAction, help="also write every print as an sRGB JPEG into prints-jpeg/ (default off; kept for the roll)")
+    prints.add_argument("--jpeg-quality", type=jpeg_quality, metavar="1-100", help="the JPEGs' quality (default 90; kept for the roll)")
+    prints.add_argument("--jpeg-edge", type=jpeg_edge, metavar="px", help="the JPEGs' long side at most, in px; 0: full size (the default; kept for the roll)")
 
     about = commands.add_parser("metadata", help="show or set a roll's or a frame's metadata; setting it rewrites the metadata in the files")
     about.add_argument("roll", type=Path)
@@ -326,6 +343,9 @@ def run(args: argparse.Namespace) -> int:
         roll = Roll.open(args.roll)
         if args.match is not None:
             roll.set_settings(matched=args.match)
+        given = {key: value for key, value in (("on", args.jpeg), ("quality", args.jpeg_quality), ("edge", args.jpeg_edge)) if value is not None}
+        if given:
+            roll.set_jpeg(given)
         try:
             written = write_prints(roll, lambda done, total: print(f"  {done}/{total}", end="\r"))
         except PrintsError as exc:

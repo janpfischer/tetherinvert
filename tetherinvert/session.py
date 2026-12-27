@@ -8,6 +8,7 @@ On disk a roll is a folder:
         scans/MyRoll_001.tif   flat positive, the master
         negative/MyRoll_001.tif  linear negative (optional)
         prints/MyRoll_001.tif  print: the flat positive developed with the frame's base and corrections
+        prints-jpeg/MyRoll_001.jpg  the print as JPEG, sRGB (optional, see jpegio.py)
         preview/MyRoll_001.npz small linear copy and its points, for the window (see preview.py)
         MyRoll_contact.pdf     the contact sheet (contact.py)
 
@@ -31,8 +32,9 @@ from typing import Callable, Optional
 from urllib.parse import quote
 
 import numpy as np
+import tifffile
 
-from . import development, invert, metadata, orient, paths, preview
+from . import development, invert, jpegio, metadata, orient, paths, preview
 from .calibrate import THIRDS, TARGET, TOLERANCE, Calibration, Calibrator, Roi, Step, WrongColour, channels, true_seconds, usable_ladder
 from .flatfield import FlatField
 from .kinds import EXPOSURES, KINDS
@@ -198,6 +200,8 @@ _ROLL_LOCK = threading.Lock()  # one change at a time in this process; LOCK_FILE
 LOCK_FILE = ".roll.lock"  # in the roll folder, hidden; Lightroom watches only scans/ and prints/, so never sees it
 ROLL_SETTINGS = ("rect", "crop", "flatfield", "compare", "matched", "per_channel", "primaries")  # what set_settings takes
 SHEET_DEFAULTS = {"rebate": True, "sprockets": False}  # the contact sheet's options for a roll that set none: film strips, no holes
+# The prints' JPEG for a roll that set none: not written; when on, at quality 90 and full size (`edge` 0, else px on the long side).
+JPEG_DEFAULTS = {"on": False, "quality": 90, "edge": 0}
 
 
 @dataclass
@@ -212,6 +216,7 @@ class Frame:
     adjust: Optional[dict] = None  # the operator's corrections for the print (invert.NEUTRAL keys); None = none
     rendered: Optional[float] = None  # when its TIFFs were last written: a print made before is out of date
     printed: Optional[dict] = None  # what the print on disk was made with: corrections and `rendered`
+    jpeg: Optional[dict] = None  # what its JPEG was written with ("quality", "edge"); None: none, or one older than the print
     orientation: Optional[dict] = None  # how its files are turned and mirrored (orient.py), as set when it was scanned; None = upright
     develop: Optional[str] = None  # the base its print is developed from (invert.BASES); None = flat
     metadata: Optional[dict] = None  # the operator's: aperture, shutter, date, note, keywords, keywords_left_out (metadata.py)
@@ -234,6 +239,7 @@ class Roll:
     next: Optional[int] = None  # the number the next scan gets, when set (the first-frame question, the counter); None = after the last frame
     metadata: dict = field(default_factory=dict)  # the operator's roll fields (metadata.ROLL_FIELDS), written into every TIFF
     sheet: dict = field(default_factory=dict)  # the contact sheet's options as set: "rebate", "sprockets" (sheet_options adds the defaults)
+    jpeg: dict = field(default_factory=dict)  # the prints' JPEG as set: "on", "quality", "edge" (jpeg_options adds the defaults)
     frames: list[Frame] = field(default_factory=list)
 
     def __post_init__(self) -> None:
@@ -322,7 +328,7 @@ class Roll:
         def change(roll: Roll) -> None:
             for other in roll.frames:
                 if other.number == frame.number and other.scanned == frame.scanned:
-                    other.bounds, other.rendered, other.printed = frame.bounds, frame.rendered, frame.printed
+                    other.bounds, other.rendered, other.printed, other.jpeg = frame.bounds, frame.rendered, frame.printed, frame.jpeg
 
         self._change(change)
 
@@ -359,6 +365,22 @@ class Roll:
     def set_sheet(self, options: dict) -> None:
         """The contact sheet's options (`rebate`, `sprockets`); nothing else is touched."""
         self._change(lambda roll: setattr(roll, "sheet", {**roll.sheet, **options}))
+
+    def jpeg_options(self) -> dict:
+        """The prints' JPEG options, those not set taking their defaults (JPEG_DEFAULTS)."""
+        return {**JPEG_DEFAULTS, **self.jpeg}
+
+    def set_jpeg(self, options: dict) -> None:
+        """The prints' JPEG options (`on`, `quality`, `edge`); nothing else is touched."""
+        unknown = sorted(set(options) - set(JPEG_DEFAULTS))
+        if unknown:
+            raise TypeError(f"not a JPEG option: {', '.join(unknown)} (they are {', '.join(JPEG_DEFAULTS)})")
+        self._change(lambda roll: setattr(roll, "jpeg", {**roll.jpeg, **options}))
+
+    def jpeg_wanted(self) -> Optional[dict]:
+        """What every print's JPEG is to be written with (`Frame.jpeg` keeps it); None: the roll writes none."""
+        options = self.jpeg_options()
+        return {"quality": options["quality"], "edge": options["edge"]} if options["on"] else None
 
     def set_next(self, number: Optional[int]) -> None:
         """The number the next scan gets (the counter); None: the one after the last frame."""
@@ -1124,14 +1146,26 @@ def outputs(roll: Roll, frame: Frame) -> list[Path]:
 # (development.py): its base and corrections, with its own points or, for a matched roll, the
 # roll's shared ones. No RAW file is needed. The window shows every frame by the same development,
 # from the preview, so the file is what was seen. Prints go to `prints/`, every frame gets one.
+#
+# A roll that writes JPEGs (`Roll.jpeg_wanted`) gets each print as JPEG too, in `prints-jpeg/`,
+# written with the print from the same pixels. A JPEG missing or written with other options, of a
+# print that is up to date, is made from the print on disk; the print is not written again.
+
+
+def _write_jpeg(roll: Roll, frame: Frame, values: np.ndarray, options: dict, xmp: str) -> Path:
+    """The JPEG of the frame's print, from the print's pixels (float 0..1), with `options`."""
+    target = paths.jpeg(roll, frame.number)
+    jpegio.write_jpeg(target, jpegio.pixels(values, roll.primaries, options["edge"]), options["quality"], xmp)
+    return target
 
 
 def print_path(roll: Roll, frame: Frame) -> Path:
     return paths.tiff(roll, frame.number, "print")
 
 
-def write_print(roll: Roll, dev: development.Development) -> Path:
-    """Write the frame's print, `prints/name.tif`: its flat TIFF developed with `dev`, its development."""
+def write_print(roll: Roll, dev: development.Development) -> list[Path]:
+    """Write the frame's print, `prints/name.tif`: its flat TIFF developed with `dev`, its development;
+    and its JPEG, when the roll writes them. Returns the files written."""
     frame = roll.frame(dev.number)
     try:
         pixels = development.picture(dev, None).values
@@ -1146,8 +1180,24 @@ def write_print(roll: Roll, dev: development.Development) -> Path:
     made = dev.made_with
     packet = metadata.xmp(roll, frame, "print", made=made)
     write_tiff(target, (pixels * invert.FULL + 0.5).astype(np.uint16), 2.2, note, roll.primaries, source.stat().st_mtime, packet)
-    frame.printed = made
+    written = [target]
+    frame.printed, frame.jpeg = made, roll.jpeg_wanted()  # a JPEG not written now shows an older print
+    if frame.jpeg is not None:
+        written.append(_write_jpeg(roll, frame, pixels, frame.jpeg, metadata.xmp(roll, frame, "jpeg", made=made)))
     Roll(roll.folder).note_bounds(frame)  # not `roll`, as in render: write_prints keeps the settings it started with
+    return written
+
+
+def _printed(roll: Roll, frame: Frame) -> np.ndarray:
+    """The frame's print as it is on disk, float 0..1."""
+    return tifffile.imread(print_path(roll, frame)).astype(np.float32) / invert.FULL
+
+
+def write_print_jpeg(roll: Roll, frame: Frame) -> Path:
+    """Write the JPEG of the frame's print as it is on disk, with the roll's JPEG options (it writes JPEGs)."""
+    frame.jpeg = roll.jpeg_wanted()
+    target = _write_jpeg(roll, frame, _printed(roll, frame), frame.jpeg, metadata.xmp(roll, frame, "jpeg", made=frame.printed))
+    Roll(roll.folder).note_bounds(frame)
     return target
 
 
@@ -1160,14 +1210,19 @@ class PrintsError(ScanError):
 
 
 def write_prints(roll: Roll, progress: Callable[[int, int], None] = lambda done, total: None) -> list[Path]:
-    """Every print that is missing or out of date, in one go. One that cannot be written does
-    not stop the others; a PrintsError afterwards says which failed and carries the ones written."""
+    """Every print that is missing or out of date, in one go, with its JPEG when the roll writes
+    them; and every JPEG missing or out of date of a print that is not. One that cannot be written
+    does not stop the others; a PrintsError afterwards says which failed and carries the files
+    written. Returns the files written, TIFFs and JPEGs."""
     developments = development.of_roll(roll)
     due = [developments[frame.number] for frame in roll.frames if frame.number in developments.due]
     written, problems = [], []
     for index, dev in enumerate(due):
         try:
-            written.append(write_print(roll, dev))
+            if dev.number in developments.jpeg_due:
+                written.append(write_print_jpeg(roll, roll.frame(dev.number)))
+            else:
+                written += write_print(roll, dev)
         except Exception as exc:  # a missing flat file, a frame being rendered again: the next frame is unaffected
             problems.append(str(exc))
         progress(index + 1, len(due))
@@ -1176,29 +1231,31 @@ def write_prints(roll: Roll, progress: Callable[[int, int], None] = lambda done,
     return written
 
 
-def frame_tiffs(roll: Roll, frame: Frame) -> list[tuple[Path, str, str]]:
+def frame_pictures(roll: Roll, frame: Frame) -> list[tuple[Path, str, str]]:
     """Every TIFF of a frame that is on disk, with its kind ("flat", "linear", "print") and
-    suffix ("" or "_noflat")."""
+    suffix ("" or "_noflat"), and its print's JPEG (kind "jpeg"): the files with its metadata."""
     found = []
     for kind in paths.FOLDERS:
         for suffix in ("", "_noflat"):
             file = _tiff(roll, frame, kind, suffix)
             if file.exists():
                 found.append((file, kind, suffix))
-    return found
+    jpeg = paths.jpeg(roll, frame.number)
+    return found + [(jpeg, "jpeg", "")] if jpeg.exists() else found
 
 
 def retag(roll: Roll, numbers: Optional[list[int]] = None, progress: Callable[[int, int], None] = lambda done, total: None) -> list[Path]:
     """Write the metadata as it is now into every TIFF of these frames (all: None), scans, prints
-    and negatives alike. Only the XMP is replaced; the pixels are not touched."""
+    and negatives alike, and the prints' JPEGs. Only the XMP is replaced; the pixels are not touched."""
     context = metadata.scan_context(roll)
     frames = [frame for frame in roll.frames if numbers is None or frame.number in numbers]
-    files = [(frame, *found) for frame in frames for found in frame_tiffs(roll, frame)]
+    files = [(frame, *found) for frame in frames for found in frame_pictures(roll, frame)]
     done = []
     for index, (frame, file, kind, suffix) in enumerate(files):
-        made = frame.printed if kind == "print" else None
+        made = frame.printed if kind in ("print", "jpeg") else None
         try:
-            set_xmp(file, metadata.xmp(roll, frame, kind, suffix, made=made, context=context))
+            packet = metadata.xmp(roll, frame, kind, suffix, made=made, context=context)
+            (jpegio.set_xmp if kind == "jpeg" else set_xmp)(file, packet)
             done.append(file)
         except FileNotFoundError:  # deleted meanwhile, with its frame: nothing left to write into
             pass
@@ -1208,16 +1265,17 @@ def retag(roll: Roll, numbers: Optional[list[int]] = None, progress: Callable[[i
 
 def frame_files(roll: Roll, frame: Frame) -> list[Path]:
     """Every file of a frame that is on disk: RAW files, TIFFs (comparison copies and the print
-    included) and the preview."""
-    tiffs = [file for file, _kind, _suffix in frame_tiffs(roll, frame)]
-    files = [roll.folder / name for name in frame.files] + tiffs + [preview.path(roll, frame.number)]
+    included), the print's JPEG and the preview."""
+    pictures = [file for file, _kind, _suffix in frame_pictures(roll, frame)]
+    files = [roll.folder / name for name in frame.files] + pictures + [preview.path(roll, frame.number)]
     return [file for file in files if file.exists()]
 
 
 def reorient_frame(roll: Roll, number: int, orientation: Optional[dict]) -> list[Path]:
     """Store a scanned frame another way up: each of its TIFFs (comparison copies and the print
-    too) is turned from the way it was written, in place, and the frame records the new way. No
-    RAW file is needed; the RAW files and the preview stay as the camera saw them."""
+    too) is turned from the way it was written, in place, and the frame records the new way. The
+    print's JPEG is made again from the turned print, as it was: its options and metadata. No RAW
+    file is needed; the RAW files and the preview stay as the camera saw them."""
     frame = roll.frame(number)
     old, new = orient.normal(frame.orientation), orient.normal(orientation)
     if old == new:
@@ -1225,6 +1283,11 @@ def reorient_frame(roll: Roll, number: int, orientation: Optional[dict]) -> list
     turned = [file for file in frame_files(roll, frame) if file.suffix == ".tif"]
     for file in turned:
         rewrite_tiff(file, lambda pixels: orient.reoriented(pixels, old, new))
+    jpeg = paths.jpeg(roll, number)
+    if jpeg.exists() and print_path(roll, frame).exists():
+        options = frame.jpeg or JPEG_DEFAULTS  # None: older than the print, and due once the roll writes JPEGs again
+        _write_jpeg(roll, frame, _printed(roll, frame), options, jpegio.read_xmp(jpeg) or metadata.xmp(roll, frame, "jpeg", made=frame.printed))
+        turned.append(jpeg)
     roll.update_frame(number, orientation=new)
     return turned
 

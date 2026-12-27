@@ -7,7 +7,8 @@ print all show a frame by its development, through `picture`, so what is seen is
 - `of_roll` works out every frame's development together: the shared points are pooled once,
   per kind of frame. The window passes its corrections not saved yet; nothing else is read from
   it. It also says which prints are due: missing, or made otherwise than the development says
-  now (`made_with` is what `Frame.printed` stores, so a print stays current across versions).
+  now (`made_with` is what `Frame.printed` stores, so a print stays current across versions); or,
+  on a roll that writes JPEGs, whose JPEG is missing or was written with other options.
 - `picture` develops the frame from the source its size calls for: the preview (`preview.py`, the
   camera's frame, 1600 px) up to the screen's size, the flat TIFF (written turned) at full size.
   Either way the picture comes out the way the operator has it: turned and mirrored, and with
@@ -86,11 +87,13 @@ class Development:
 
 class Developments(Mapping[int, Development]):
     """A roll's developments by frame number, every frame's, in the roll's order; `due`: the frames
-    whose print has to be written."""
+    whose print has to be written; `jpeg_due`: those of them whose print is current, and only its
+    JPEG has to be written."""
 
-    def __init__(self, developments: dict[int, Development], due: frozenset[int]) -> None:
+    def __init__(self, developments: dict[int, Development], due: frozenset[int], jpeg_due: frozenset[int] = frozenset()) -> None:
         self._developments = developments
         self.due = due
+        self.jpeg_due = jpeg_due
 
     def __getitem__(self, number: int) -> Development:
         return self._developments[number]
@@ -106,8 +109,9 @@ def of_roll(roll, corrections: Optional[Mapping[int, Optional[dict]]] = None) ->
     """Every frame's development (`roll` is a session.Roll). `corrections` stand in for the saved
     ones of the frames they name (None: none). Reads no pixels.
 
-    A print is due when it is missing or was made with something else. A frame that cannot be
-    printed (not rendered yet, or its flat TIFF or preview gone) is not due."""
+    A print is due when it is missing or was made with something else, or, on a roll that writes
+    JPEGs, its JPEG is missing or was written with other options. A frame that cannot be printed
+    (not rendered yet, or its flat TIFF or preview gone) is not due."""
     corrections = corrections or {}
     place = paths.Place(roll.folder, roll.name)
     own = {f.number: invert.Bounds.from_json(f.bounds) if f.bounds else None for f in roll.frames}
@@ -116,7 +120,8 @@ def of_roll(roll, corrections: Optional[Mapping[int, Optional[dict]]] = None) ->
         for kind in {f.kind for f in roll.frames}:
             noted = [own[f.number] for f in roll.frames if f.kind == kind and own[f.number] is not None]
             shared[kind] = invert.pool(noted) if noted else None
-    developments, due = {}, set()
+    jpeg = roll.jpeg_wanted()
+    developments, due, jpeg_due = {}, set(), set()
     for frame in roll.frames:
         points = shared[frame.kind] if roll.matched and own[frame.number] is not None else own[frame.number]
         o = orient.normal(frame.orientation)
@@ -124,9 +129,14 @@ def of_roll(roll, corrections: Optional[Mapping[int, Optional[dict]]] = None) ->
         dev = Development(place, frame.number, frame.develop or invert.BASES[0], points, _pairs(adjust), o["turn"], o["mirror"], frame.rendered)
         developments[frame.number] = dev
         printable = points is not None and preview.path(place, frame.number).exists() and paths.tiff(place, frame.number, "flat").exists()
-        if printable and (frame.printed != dev.made_with or not paths.tiff(place, frame.number, "print").exists()):
+        if not printable:
+            continue
+        stale = frame.printed != dev.made_with or not paths.tiff(place, frame.number, "print").exists()
+        if stale or (jpeg is not None and (frame.jpeg != jpeg or not paths.jpeg(place, frame.number).exists())):
             due.add(frame.number)
-    return Developments(developments, frozenset(due))
+            if not stale:
+                jpeg_due.add(frame.number)
+    return Developments(developments, frozenset(due), frozenset(jpeg_due))
 
 
 @dataclass(frozen=True, eq=False)

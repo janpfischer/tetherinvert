@@ -67,6 +67,7 @@ prints on as a better start: your choice per roll.
     scans/Roll01_001_noflat.tif  the same frame without the flat field (if chosen, to compare)
     negative/Roll01_001.tif  linear negative (if chosen)
     prints/Roll01_001.tif  the print: developed from the scan with its base and corrections
+    prints-jpeg/Roll01_001.jpg  the print as an sRGB JPEG (if chosen)
     preview/Roll01_001.npz the window's picture of the frame
     Roll01_contact.pdf     the contact sheet
     Roll01_contact.png     the same as a picture (a longer roll: Roll01_contact_2.png, …)

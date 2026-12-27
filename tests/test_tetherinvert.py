@@ -1991,6 +1991,107 @@ def test_a_print_that_cannot_be_written_does_not_stop_the_others(tmp_path):
     assert not due(roll, 1) and write_prints(roll) == []
 
 
+def jpeg_rgb(path: Path) -> np.ndarray:
+    return cv2.cvtColor(cv2.imread(str(path)), cv2.COLOR_BGR2RGB)
+
+
+def test_a_roll_that_writes_jpegs_gets_every_print_as_an_srgb_jpeg_with_its_options(tmp_path):
+    from tetherinvert import jpegio
+    from tetherinvert.session import print_path
+
+    scanner = rig()
+    preset = scanner.calibrate("Gold", BASE)
+    roll = Roll.open(tmp_path / "J")
+    roll.set_settings(primaries="prophoto")  # converted to sRGB in the JPEG
+    render(roll, scanner.scan(roll, preset))
+    (printed,) = write_prints(Roll.open(roll.folder))  # a roll writes no JPEG unless asked
+    jpeg = roll.folder / "prints-jpeg" / "J_001.jpg"
+    assert not jpeg.exists() and not due(Roll.open(roll.folder), 1)
+
+    # Turned on: the print is current, so only its JPEG is written, from the print on disk.
+    Roll.open(roll.folder).set_jpeg({"on": True})
+    roll = Roll.open(roll.folder)
+    assert roll.jpeg_wanted() == {"quality": 90, "edge": 0} and due(roll, 1) and 1 in development.of_roll(roll).jpeg_due
+    stamp = printed.stat().st_mtime_ns
+    assert write_prints(roll) == [jpeg] and printed.stat().st_mtime_ns == stamp
+    roll = Roll.open(roll.folder)
+    assert roll.frame(1).jpeg == {"quality": 90, "edge": 0} and not due(roll, 1)
+    print_pixels = read(print_path(roll, roll.frame(1)))
+    assert np.abs(jpeg_rgb(jpeg).astype(int) - jpegio.pixels(print_pixels, "prophoto")).mean() < 2  # the print, in sRGB
+    assert jpeg_rgb(jpeg).shape == print_pixels.shape
+    assert b"TetherInvert srgb gamma 2.2" in jpeg.read_bytes() and "print as JPEG" in jpegio.read_xmp(jpeg)
+
+    # Other options: the JPEG is due again, at most 64 px on its long side.
+    roll.set_jpeg({"edge": 64, "quality": 70})
+    assert due(Roll.open(roll.folder), 1) and write_prints(Roll.open(roll.folder)) == [jpeg]
+    assert max(jpeg_rgb(jpeg).shape[:2]) == 64 and not due(Roll.open(roll.folder), 1)
+
+    # A corrected frame: print and JPEG are written together, from the same pixels.
+    Roll.open(roll.folder).update_frame(1, adjust={"d": 2})
+    assert 1 not in development.of_roll(Roll.open(roll.folder)).jpeg_due
+    assert write_prints(Roll.open(roll.folder)) == [printed, jpeg] and not due(Roll.open(roll.folder), 1)
+
+    # A print written while the roll writes no JPEG leaves its JPEG behind: due once JPEGs are on again.
+    Roll.open(roll.folder).set_jpeg({"on": False})
+    Roll.open(roll.folder).update_frame(1, adjust={"d": 3})
+    assert write_prints(Roll.open(roll.folder)) == [printed] and Roll.open(roll.folder).frame(1).jpeg is None
+    Roll.open(roll.folder).set_jpeg({"on": True})
+    assert due(Roll.open(roll.folder), 1) and write_prints(Roll.open(roll.folder)) == [jpeg]
+
+
+def test_a_prints_jpeg_is_retagged_turned_and_deleted_with_its_frame(tmp_path):
+    from tetherinvert import jpegio, orient
+    from tetherinvert.session import delete_frame, reorient_frame, retag
+
+    scanner = rig()
+    preset = scanner.calibrate("Gold", BASE)
+    roll = Roll.open(tmp_path / "K")
+    render(roll, scanner.scan(roll, preset))
+    Roll.open(roll.folder).set_jpeg({"on": True, "quality": 95})
+    write_prints(Roll.open(roll.folder))
+    jpeg = roll.folder / "prints-jpeg" / "K_001.jpg"
+    picture = jpeg.read_bytes().split(b"\xff\xda", 1)[1]  # the compressed picture, from its start of scan
+
+    Roll.open(roll.folder).set_metadata({"film": "Gold 200"})
+    assert jpeg in retag(Roll.open(roll.folder))
+    assert "Gold 200" in jpegio.read_xmp(jpeg) and jpeg.read_bytes().split(b"\xff\xda", 1)[1] == picture  # not compressed again
+
+    before = jpeg_rgb(jpeg)
+    upside = {"turn": 90, "mirror": False}
+    assert jpeg in reorient_frame(Roll.open(roll.folder), 1, upside)
+    assert np.abs(jpeg_rgb(jpeg).astype(int) - orient.image(before, upside)).mean() < 1  # made again from the turned print
+    assert "Gold 200" in jpegio.read_xmp(jpeg) and not due(Roll.open(roll.folder), 1)
+
+    assert jpeg in delete_frame(Roll.open(roll.folder), 1) and not jpeg.exists()
+
+
+def test_a_jpeg_keeps_greys_grey_and_its_metadata_can_grow(tmp_path):
+    from tetherinvert import jpegio
+
+    grey = np.full((8, 12, 3), 0.5, np.float32)
+    converted = jpegio.pixels(grey, "prophoto").astype(int)
+    assert (converted == converted[..., :1]).all() and np.abs(converted - jpegio.pixels(grey, "srgb")).max() <= 1  # one white: a neutral stays neutral
+    assert jpegio.pixels(np.zeros((40, 30), np.float32), "srgb", edge=20).shape == (20, 15)  # black and white, made smaller
+    assert jpegio.pixels(np.zeros((40, 30), np.float32), "srgb", edge=50).shape == (40, 30)  # never larger
+    file = tmp_path / "grey.jpg"
+    jpegio.write_jpeg(file, jpegio.pixels(grey, "srgb"), 90, "<x/>")
+    jpegio.set_xmp(file, "<x>" + "longer " * 1000 + "</x>")
+    assert jpegio.read_xmp(file).startswith("<x>longer") and jpeg_rgb(file).shape == (8, 12, 3)
+
+
+def test_the_prints_command_keeps_the_jpeg_options_for_the_roll(tmp_path, capsys):
+    scanner = rig()
+    preset = scanner.calibrate("Gold", BASE)
+    roll = Roll.open(tmp_path / "L")
+    render(roll, scanner.scan(roll, preset))
+    assert cli(["prints", str(roll.folder), "--jpeg", "--jpeg-quality", "80", "--jpeg-edge", "100"]) == 0
+    assert Roll.open(roll.folder).jpeg == {"on": True, "quality": 80, "edge": 100}
+    assert capsys.readouterr().out.split()[-2:] == [str(roll.folder / "prints" / "L_001.tif"), str(roll.folder / "prints-jpeg" / "L_001.jpg")]
+    for wrong in (["--jpeg-quality", "0"], ["--jpeg-edge", "8"]):
+        with pytest.raises(SystemExit):
+            cli(["prints", str(roll.folder), *wrong])
+
+
 def test_a_roll_keeps_the_preset_it_was_started_with(tmp_path):
     from tetherinvert.session import PresetStore as Store
 
@@ -2320,6 +2421,7 @@ ROLL_CHANGES = {  # each named change, and what it changed
     "remove_frame": (lambda roll: roll.remove_frame(2), lambda r: [f.number for f in r.frames] == [1]),
     "set_metadata": (lambda roll: roll.set_metadata({"film": "Portra"}), lambda r: r.metadata == {"film": "Portra"}),
     "set_sheet": (lambda roll: roll.set_sheet({"rebate": False}), lambda r: r.sheet == {"sprockets": True, "rebate": False}),
+    "set_jpeg": (lambda roll: roll.set_jpeg({"on": True}), lambda r: r.jpeg == {"on": True}),
     "set_next": (lambda roll: roll.set_next(7), lambda r: r.next == 7),
 }
 

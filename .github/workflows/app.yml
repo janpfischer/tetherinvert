@@ -33,7 +33,7 @@ permissions:
 
 jobs:
   macos:
-    runs-on: macos-15  # Apple silicon; the build is arm64 like the wheels it bundles
+    runs-on: macos-latest  # Apple silicon; the build is arm64 like the wheels it bundles
     timeout-minutes: 30
     env:
       SIGN: ${{ github.event_name != 'pull_request' }}  # pull requests build ad hoc

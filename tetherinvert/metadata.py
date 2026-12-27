@@ -4,7 +4,8 @@ The operator enters what the program cannot know: the camera and lens the film w
 when, the film and its development, author and copyright, keywords and notes for the roll; per
 frame aperture, shutter, date, a note and keywords. Every field is optional, and an empty one is
 not written. It is stored in roll.json (`Roll.metadata`, `Frame.metadata`) and written into every
-TIFF of the roll (scans/, prints/, negative/) as XMP, tag 700.
+TIFF of the roll (scans/, prints/, negative/) as XMP, tag 700, and into the prints' JPEGs
+(prints-jpeg/, jpegio.py).
 
 Standard fields go where Lightroom and other programs read them. The film and its processing,
 and the scanning rig, go into two namespaces of TetherInvert's own, so the scanning camera never
@@ -82,7 +83,7 @@ FILM = (
 # TetherInvert Scan: what the program knows about the scan, filled in by itself.
 SCAN = ("Roll", "Frame", "File", "Camera", "Light", "Preset", "Exposure", "FlatField", "Scanned", "Base", "Corrections", "Software")
 
-FILE_KINDS = {"flat": "flat positive", "linear": "linear negative", "print": "print"}
+FILE_KINDS = {"flat": "flat positive", "linear": "linear negative", "print": "print", "jpeg": "print as JPEG"}
 BASE_NAMES = {"flat": "Flat", "converted": "Converted", "converted white": "Converted + white"}
 CORRECTION_NAMES = {"d": "D", "c": "C", "m": "M", "y": "Y", "grad": "Contrast", "sat": "Saturation"}
 LONGEST_SHUTTER_S = 30  # a bare number above this is taken for a fraction typed without "1/": refused, with advice
@@ -314,7 +315,7 @@ def scanning(context: dict, light: str = "") -> list[tuple[str, str]]:
 
 
 def xmp(roll, frame, kind: str, suffix: str = "", made: Optional[dict] = None, context: Optional[dict] = None) -> str:
-    """The XMP packet of one TIFF of a frame: `kind` "flat", "linear" or "print", `suffix` "_noflat"
+    """The XMP packet of one file of a frame: `kind` "flat", "linear", "print" or "jpeg", `suffix` "_noflat"
     for a comparison copy, `made` what a print was developed with (`Frame.printed`)."""
     fields, own = roll.metadata or {}, frame.metadata or {}
     context = context if context is not None else scan_context(roll)
@@ -358,7 +359,7 @@ def xmp(roll, frame, kind: str, suffix: str = "", made: Optional[dict] = None, c
     scan["FlatField"] = f"captured {flat[1]}" if applied else "none"
     if frame.scanned:
         scan["Scanned"] = time.strftime("%Y-%m-%d %H:%M", time.localtime(frame.scanned))
-    if kind == "print" and made is not None:
+    if kind in ("print", "jpeg") and made is not None:
         scan["Base"] = BASE_NAMES.get(made.get("develop", ""), made.get("develop", ""))
         scan["Corrections"] = corrections(made)
     scan_props = [(f"tetherinvertScan:{name}", text(scan[name])) for name in SCAN if scan.get(name)]

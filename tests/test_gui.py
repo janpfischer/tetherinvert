@@ -151,7 +151,7 @@ def test_a_whole_session_in_the_window(tmp_path, monkeypatch):
         panel.next_button.click()
         assert window._wizard is None and not panel.isVisible() and presets.isVisible() and presets.preset_list.chosen() == "Portra"  # back to the list
         assert "Aperture: f/8 — set this yourself" in presets.settings_lines() and presets.settings_lines()[1].startswith("Shutter: ")
-        assert presets.kind_label.text() == "Colour: R, G, B one by one (3 shots)" and presets.recalibrate_button.isEnabled() and presets.delete_button.isEnabled()
+        assert presets.kind_label.text() == "Colour: R, G, B one by one (3 exposures)" and presets.recalibrate_button.isEnabled() and presets.delete_button.isEnabled()
         assert PresetStore().picture("Portra").exists() and presets.base_picture.image is not None  # the film base as it was metered
         assert window.view.hidden == {"base"} and window.live_page.base_tool.isHidden() and window.view.tool == "picture"
 
@@ -518,7 +518,7 @@ def test_a_preset_lit_by_the_lights_colour_default_from_the_wizard_to_a_scan(tmp
         panel.name_edit.setText("Gold together")
         panel.kind_buttons["rgb-together"].click()
         panel.next_button.click()
-        assert panel.heading.text() == "New preset · Gold together · one-shot colour"
+        assert panel.heading.text() == "New preset · Gold together · colour in one exposure"
         panel.next_button.click()
         window.view.rects["base"] = sim.BASE_ROI
         window.view.changed.emit()
@@ -530,7 +530,7 @@ def test_a_preset_lit_by_the_lights_colour_default_from_the_wizard_to_a_scan(tmp
         assert "factory default" not in panel.result.text()
         panel.next_button.click()
         assert "LEDs: R 200  G 170  B 230 together (the light's default)" in window.presets_page.settings_lines()
-        assert window.presets_page.kind_label.text() == "Colour: the light's colour default (1 shot)"
+        assert window.presets_page.kind_label.text() == "Colour: the light's colour default (1 exposure)"
 
         window.roll_page.folder_edit.setText(str(tmp_path / "scans"))
         window.roll_page.roll_edit.setText("T")
@@ -599,6 +599,63 @@ def test_without_a_scanlight_a_session_scans_with_an_own_light(tmp_path, monkeyp
         window.scan_page.scan_button.click()
         wait(app, lambda: (roll / "scans" / "T_001.tif").exists() and idle())
         assert sorted(path.name for path in (roll / "raw").iterdir()) == ["T_001_O.dng"] and Roll.open(roll).frame(1).light == NOTE
+    finally:
+        window.close()
+        app.processEvents()
+
+
+def test_a_pixel_shift_session_from_the_roll_page_to_a_merged_frame(tmp_path, monkeypatch):
+    """Pixel shift is chosen with the session, and set in the camera's menu: the flat field keeps the first
+    shot of each set, every exposure is a set merged into one RAW, and a roll continued starts with its own choice."""
+    monkeypatch.setenv("TETHERINVERT_HOME", str(tmp_path / "home"))
+    from tetherinvert.cli import main as cli
+    from tetherinvert.window.mainwindow import MainWindow
+
+    assert cli(["--sim", "calibrate", "Gold", "--base", ",".join(str(v) for v in sim.BASE_ROI)]) == 0  # single shots, as always
+    monkeypatch.setenv("TETHERINVERT_SIM_PIXEL_SHIFT", "4")  # then Pixel Shift on in the camera's menu
+    monkeypatch.setattr(MainWindow, "_confirm", lambda self, title, text: True)
+    rolls, roll = tmp_path / "scans", tmp_path / "scans" / "P"
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow(sim=True)
+    window.show()
+    idle = lambda: not window._busy and window._pending == 0 and not window._flat_capturing()  # noqa: E731
+    try:
+        wait(app, lambda: window.view.image is not None and "iso" in window._camera)
+        page = window.roll_page
+        page.folder_edit.setText(str(rolls))
+        window._choose_preset("Gold")
+        page.roll_edit.setText("P")
+        box = page.pixel_shift_box
+        assert [box.itemText(index) for index in range(box.count())] == ["Off", "4 shots per exposure", "16 shots per exposure"]
+        assert box.currentData() == 0 and "Pixel Shift" not in page.start_note.text()
+        box.setCurrentIndex(box.findData(4))
+        assert "Turn Pixel Shift on in the camera's menu: <b>4 shots</b>, no delay." in page.start_note.text()
+        page.start_button.click()
+        assert Roll.open(roll).pixel_shift == 4
+        window.scan_page.flat_button.click()
+        wait(app, lambda: not window._flat_pending() and idle())
+        assert (roll / "flatfield.npz").exists()
+        window.scan_page.scan_button.click()
+        wait(app, lambda: (roll / "scans" / "P_001.tif").exists() and idle())
+        assert Roll.open(roll).frame(1).pixel_shift == 4
+        assert sorted(path.name for path in (roll / "raw").iterdir()) == ["P_001_B.dng", "P_001_G.dng", "P_001_R.dng"]  # the shots are gone
+        log = window.log_bar.text()
+        assert log.count("pixel-shift set: the shots lay within") == 3 and "shot 2 of 4" not in log  # the shots counted on the status line only
+
+        window.scan_page.end_button.click()
+        page.roll_edit.setText("Q")
+        box.setCurrentIndex(box.findData(16))
+        page.roll_edit.setText("P")  # chosen to continue: it starts with its own choice
+        assert box.currentData() == 4
+        box.setCurrentIndex(0)  # which the operator may change
+        assert box.currentData() == 0 and "Pixel Shift" not in page.start_note.text()
+        window._remember()
+        box.setCurrentIndex(box.findData(16))
+        again = MainWindow(sim=True)
+        try:
+            assert again.roll_page.pixel_shift_box.currentData() == 0  # as it was left
+        finally:
+            again.close()
     finally:
         window.close()
         app.processEvents()
@@ -713,12 +770,12 @@ def test_the_presets_page_lists_by_light_and_its_choice_is_the_one_everywhere(tm
         assert y(headings["Scanlight"]) < y(listed.rows["HP5"]) < y(headings["Own light"]) < y(listed.rows["Agfa own"])
         marks = {name: page_module.method(row.mark.kind) for name, row in listed.rows.items()}
         assert marks == {"Gold": ("shots", False), "HP5": ("white", False), "Agfa own": ("shots", True)}
-        assert listed.rows["Agfa own"].mark.toolTip() == "Own light. Colour: R, G, B by hand (3 shots)"
+        assert listed.rows["Agfa own"].mark.toolTip() == "Own light. Colour: R, G, B by hand (3 exposures)"
         assert {kind: page_module.method(kind) for kind in kinds.KINDS} == {
             "rgb": ("shots", False), "rgb-together": ("together", False), "white": ("white", False),
             "own-rgb": ("shots", True), "own-colour": ("together", True), "own-bw": ("white", True),
         }  # fmt: skip
-        assert [label.text() for label in listed.rows["Agfa own"].findChildren(QLabel)] == ["Agfa own", "Colour · 3 shots", "3 Oct"]
+        assert [label.text() for label in listed.rows["Agfa own"].findChildren(QLabel)] == ["Agfa own", "Colour · 3 exposures", "3 Oct"]
 
         # Chosen here, chosen everywhere: the Roll page's picker, its menu, a new roll's start.
         listed.rows["HP5"].click()
@@ -732,7 +789,7 @@ def test_the_presets_page_lists_by_light_and_its_choice_is_the_one_everywhere(tm
         assert window._step == "presets" and page.isVisible()
 
         # The detail: what to set by hand, the LEDs, the film base.
-        assert page.name_label.text() == "Gold" and page.kind_label.text() == "Colour: R, G, B one by one (3 shots)"
+        assert page.name_label.text() == "Gold" and page.kind_label.text() == "Colour: R, G, B one by one (3 exposures)"
         assert page.settings_lines()[2] == "Aperture: f/8" and page.settings_lines()[3].startswith("LEDs: R ")  # the simulated lens reports its f-stop
         picture = page.base_picture
         assert picture.isVisible() and picture.image is None and picture.roi == pytest.approx(sim.BASE_ROI)  # calibrated on the command line: the rectangle

@@ -26,6 +26,7 @@ Close the window first: only one program can hold the camera.
 | Lightroom shows an old camera, lens, date or exposure | Lightroom reads these only when a file is added: *Metadata › Read Metadata from Files*. See [After you change metadata in TetherInvert](lightroom.md#after-you-change-metadata-in-tetherinvert). |
 | Frames clipped (in red in the log, after a scan) | See [the clipping warning](scanning.md#if-a-frame-is-clipped). |
 | The flat field is refused | Film still in the holder; or, with your own light, a light that flickers. |
+| *The camera sent … shots for one release*, *pixel-shift set moved* | See [Pixel shift](pixel-shift.md#if-every-set-is-refused). |
 
 A shot that fails during calibration is kept in `~/.tetherinvert/failed/`.
 

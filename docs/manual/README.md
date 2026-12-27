@@ -24,6 +24,8 @@ stands, holders or focusing; it explains what TetherInvert does and how to work 
   screen and written as prints in one batch. Enough for a finished print, or a better start for
   the next editor.
 - **Keeps the grain.** No noise reduction, no sharpening.
+- **Uses Pixel Shift, if your camera has it.** Four shots per exposure, the sensor a pixel apart:
+  every pixel its own red, green and blue, none interpolated; or sixteen, for twice the pixels each way.
 - **Records the film's metadata.** Camera, lens, film stock, EI, developer, dates, notes and
   keywords go into every file. The camera on the copy stand is kept apart, so Lightroom shows the
   camera you shot the film with.
@@ -66,7 +68,7 @@ ones in the text.
     the [metadata](metadata.md) if needed.
 11. Work on in [Lightroom Classic](lightroom.md), or any editor.
 
-Also: the [command line](command-line.md), [when something fails](troubleshooting.md).
+Also: [pixel shift](pixel-shift.md), the [command line](command-line.md), [when something fails](troubleshooting.md).
 
 The screenshots show the simulated rig that comes with TetherInvert (`tetherinvert --sim gui`): its
 negatives are made from ordinary photos, not scanned from film, so they say nothing about the

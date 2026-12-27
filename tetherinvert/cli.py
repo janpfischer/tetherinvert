@@ -28,6 +28,7 @@ from . import metadata, paths
 from .calibrate import CalibrationError, Roi, WrongColour
 from .invert import BASES
 from .kinds import EXPOSURES, KINDS
+from .pixelshift import SIZES
 from .session import (
     NoLight,
     PresetStore,
@@ -65,6 +66,16 @@ def reminder(preset) -> str:
 
 
 NEGATIVE_HELP = "also save the linear negative (not inverted, gamma 1.0) in the roll's negative/ folder"
+PIXEL_SHIFT_HELP = (
+    "shots per exposure with the camera's Pixel Shift on, set to as many in its menu with no delay: 4 gives every pixel its own "
+    "colours, 16 also twice the pixels each way; kept for the roll, which is scanned so until set again"
+)
+PIXEL_SHIFT_CHOICES = ("off", *map(str, SIZES))
+
+
+def shots_of(choice: str) -> int:
+    """--pixel-shift's choice as the roll keeps it: shots per exposure, 0 for off."""
+    return 0 if choice == "off" else int(choice)
 
 
 def rectangle(text: str) -> list[float]:
@@ -134,6 +145,7 @@ def build_parser() -> argparse.ArgumentParser:
     flat.add_argument("roll", type=Path)
     flat.add_argument("--preset", required=True)
     flat.add_argument("--yes", action="store_true", help="do not wait for confirmation that the film is out")
+    flat.add_argument("--pixel-shift", choices=PIXEL_SHIFT_CHOICES, help=PIXEL_SHIFT_HELP + "; the flat field keeps the first shot of each set")
 
     remove = commands.add_parser("delete", help="delete one frame of a roll: its RAW files, TIFFs, print and preview")
     remove.add_argument("roll", type=Path)
@@ -164,6 +176,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     scan.add_argument("--picture", type=rectangle, metavar="X,Y,W,H", help="the picture area; set once per roll")
     scan.add_argument("--compare", action=argparse.BooleanOptionalAction, help="also write each file without the flat field")
+    scan.add_argument("--pixel-shift", choices=PIXEL_SHIFT_CHOICES, help=PIXEL_SHIFT_HELP)
     scan.add_argument("--turn", type=int, choices=(0, 90, 180, 270), default=0, help="turn the frame's files clockwise by this many degrees")
     scan.add_argument("--mirror", action="store_true", help="mirror the frame's files left to right (after turning)")
 
@@ -456,13 +469,18 @@ def run(args: argparse.Namespace) -> int:
             print(f"preset {preset.name!r}: {reminder(preset)}")
             if not args.yes and sys.stdin.isatty():
                 input("take the film out of the holder (leave the holder in place), then press Enter ")
+            roll = Roll.open(args.roll)
+            if args.pixel_shift is not None:
+                roll.set_settings(pixel_shift=shots_of(args.pixel_shift))
             set_by_hand(camera, preset.kind, "O")  # only the simulator
             with film_removed(camera):  # only the simulator needs this
-                flat = scanner.capture_flatfield(Roll.open(args.roll), preset, prompt=prompted(camera, preset.kind, preset.light_note))
+                flat = scanner.capture_flatfield(roll, preset, prompt=prompted(camera, preset.kind, preset.light_note))
             print(f"flat field saved in {args.roll}: the light falls off by up to {flat.falloff():.0%}")
         elif args.command == "scan":
             roll = Roll.open(args.roll)
             given = {key: value for key, value in (("rect", args.picture), ("compare", args.compare)) if value is not None}
+            if args.pixel_shift is not None:
+                given["pixel_shift"] = shots_of(args.pixel_shift)
             if given:
                 roll.set_settings(**given)
             started = time.time()

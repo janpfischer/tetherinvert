@@ -27,7 +27,9 @@ TetherInvert is tailored around a tethered camera connection. This allows for a 
 - **A contact sheet** of the roll as PDF and PNG.
 - **A Lightroom Classic plug-in** (macOS): a hot folder, and the film and scan fields in the
   Metadata panel.
-- Colour negative in three shots or one, black and white under white light.
+- Colour negative in three exposures or one, black and white under white light.
+- **Pixel Shift** on cameras that have it (Nikon Z): four shots per exposure merged into one RAW, so
+  every pixel has its own red, green and blue, or sixteen for twice the pixels each way.
 
 **[Read the manual](docs/manual/README.md)**
 
@@ -116,12 +118,13 @@ or Lightroom behave.
 
 | File | Does |
 | --- | --- |
-| `kinds.py` | What each way of lighting the film means (three shots, one shot, white, own light) |
+| `kinds.py` | What each way of lighting the film means (three exposures, one, white, own light) |
 | `scanlight.py` | Scanlight serial protocol: set LEDs, read model, temperature and colour default |
 | `camera.py` | Camera through libgphoto2: settings, RAW capture, live view |
 | `raw.py` | Linear, unbalanced RAW decoding and the sensor clip check |
 | `calibrate.py` | Exposure solve on the film base; the bare light for the flat field |
 | `merge.py` | Red, green and blue exposures into one frame, registered to a fraction of a pixel |
+| `pixelshift.py` | Pixel shift: a set of shots checked for movement and merged into one RAW, no colour interpolated |
 | `flatfield.py` | The picture of the bare light, and dividing scans by it |
 | `invert.py` | Measuring the frame, the flat positive, the bases and the corrections |
 | `tiffio.py` | 16-bit TIFF with a generated ICC profile and an XMP packet |

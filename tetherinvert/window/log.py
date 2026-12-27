@@ -340,6 +340,12 @@ class LogBar(QFrame):
         row.addWidget(self.status, 1)
         row.addWidget(self.log_button)
 
+    def show(self, text: str) -> None:
+        """A passing state, such as a pixel-shift set's shots coming in: shown, not kept in the log."""
+        self.time.setText(time.strftime("%H:%M:%S"))
+        self.status.setText(text)
+        self.status.setToolTip(text)
+
     def add(self, text: str, kind: str = "info") -> None:
         entry = Entry(time.time(), kind, text)
         self.time.setText(entry.clock())

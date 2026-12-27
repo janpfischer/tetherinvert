@@ -18,6 +18,7 @@ return {
     { id = 'scanLight', title = 'Light', dataType = 'string', readOnly = true },
     { id = 'scanPreset', title = 'Preset', dataType = 'string', readOnly = true },
     { id = 'scanExposure', title = 'Exposure', dataType = 'string', readOnly = true },
+    { id = 'scanPixelShift', title = 'Pixel shift', dataType = 'string', readOnly = true },
     { id = 'scanFlatField', title = 'Flat field', dataType = 'string', readOnly = true },
     { id = 'scanTime', title = 'Scanned', dataType = 'string', readOnly = true },
     { id = 'scanBase', title = 'Base', dataType = 'string', readOnly = true },
@@ -27,5 +28,5 @@ return {
     -- its own that TetherInvert dropped since, never one typed in Lightroom.
     { id = 'keywordsSet', title = 'Keywords from TetherInvert', dataType = 'string', readOnly = true },
   },
-  schemaVersion = 3, -- raise when a field is added or changed
+  schemaVersion = 4, -- raise when a field is added or changed
 }

@@ -147,7 +147,7 @@ JPEG = b"\xff\xd8\xff\xe1" + bytes(200_000)
 
 class FakeGphoto:
     GP_WIDGET_RADIO, GP_WIDGET_MENU, GP_WIDGET_TEXT = 5, 6, 2
-    GP_CAPTURE_IMAGE, GP_FILE_TYPE_NORMAL, GP_EVENT_TIMEOUT, GP_EVENT_UNKNOWN = 0, 1, 1, 0
+    GP_CAPTURE_IMAGE, GP_FILE_TYPE_NORMAL, GP_EVENT_TIMEOUT, GP_EVENT_UNKNOWN, GP_EVENT_FILE_ADDED = 0, 1, 1, 0, 2
     GP_OPERATION_CAPTURE_PREVIEW = 8
 
     class GPhoto2Error(Exception):
@@ -166,6 +166,8 @@ class FakeGphoto:
         }
         self.reads_before_settled = 0
         self.events = self.deleted = self.unsafe_reads = 0
+        self.set_size = 1  # the camera menu's Pixel Shift: shots per release
+        self.queued: list[str] = []  # a set's shots still to come, as files added
 
     def Camera(self):
         return FakeCamera(self)
@@ -236,6 +238,7 @@ class FakeCamera:
 
     def capture(self, _kind):
         self.gp.events = 2
+        self.gp.queued = [f"capt_DSC0000{shot}.ARW" for shot in range(2, self.gp.set_size + 1)]
         return type("Taken", (), {"folder": "/", "name": self.gp.still_name})()
 
     def file_get(self, _folder, _name, _kind):
@@ -245,6 +248,8 @@ class FakeCamera:
         self.gp.deleted += 1
 
     def wait_for_event(self, _ms):
+        if self.gp.queued:
+            return self.gp.GP_EVENT_FILE_ADDED, type("Added", (), {"folder": "/", "name": self.gp.queued.pop(0)})()
         if self.gp.events:
             self.gp.events -= 1
             return self.gp.GP_EVENT_UNKNOWN, None
@@ -391,6 +396,33 @@ def test_camera_checks_what_it_was_sent(tmp_path):
         assert not list(tmp_path.iterdir())  # nothing unusable is left behind
         assert camera.capture(tmp_path / "kept", check=False).read_bytes() == still  # unless asked, for diagnosis
         (tmp_path / "kept.ARW").unlink()
+
+
+def test_camera_takes_a_pixel_shift_set_off_the_body_in_order(tmp_path):
+    gp = FakeGphoto()
+    gp.set_size = 4  # Pixel Shift on in the camera's menu: the first shot comes as the capture, the others as files added
+    camera = GphotoCamera(gp)
+    camera.open()
+    heard = []
+    paths = camera.capture_set(tmp_path / "Roll.01_001_R", 4, lambda done, total: heard.append((done, total)))
+    assert [path.name for path in paths] == [f"Roll.01_001_R_{shot}.ARW" for shot in (1, 2, 3, 4)] and all(p.read_bytes() == ARW for p in paths)
+    assert heard == [(1, 4), (2, 4), (3, 4), (4, 4)] and gp.deleted == 4 and not gp.queued and camera.last_name == "capt_DSC00004.ARW"
+    with pytest.raises(CameraError, match="more than one shot for one release: its Pixel Shift is on"):  # a single shot asked for
+        camera.capture(tmp_path / "single")
+    assert gp.deleted == 8 and not list(tmp_path.glob("single*"))  # the set off the body all the same, none of it kept
+
+
+def test_camera_refuses_a_set_of_another_size(tmp_path, monkeypatch):
+    monkeypatch.setattr("tetherinvert.camera.SET_WAIT_S", 0.2)
+    gp = FakeGphoto()  # Pixel Shift off in the camera's menu
+    camera = GphotoCamera(gp)
+    camera.open()
+    with pytest.raises(CameraError, match="sent 1 shot for one release, not 4: its Pixel Shift is off. Turn it on"):
+        camera.capture_set(tmp_path / "x", 4)
+    gp.set_size = 8
+    with pytest.raises(CameraError, match="sent 8 shots for one release, not 4. Set Pixel Shift in the camera's menu to 4 shots"):
+        camera.capture_set(tmp_path / "x", 4)
+    assert not list(tmp_path.iterdir()) and gp.deleted == 9 and not gp.queued  # every shot off the body, none kept
 
 
 def test_undecodable_files_explain_themselves(tmp_path, monkeypatch):

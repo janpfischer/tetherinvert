@@ -303,13 +303,13 @@ class WizardPanel(QWidget):
         self.colour_problem.setWordWrap(True)
         self.colour_problem.setStyleSheet(f"color: {CEILING_COLOUR};")
         column.addWidget(self.colour_problem)
-        column.addWidget(muted(QLabel("Touch only the light's controls, never the holder or the stand: the three shots are aligned for small "
+        column.addWidget(muted(QLabel("Touch only the light's controls, never the holder or the stand: the three exposures are aligned for small "
                                       "shifts, not for a turn. Space shoots too.")))  # fmt: skip
         column.addStretch(1)
         return page
 
     def _light_chosen(self, group: str) -> None:
-        """The other light: the same mode of its three (colour in 3 shots, 1 shot, black and white)."""
+        """The other light: the same mode of its three (colour in 3 exposures, 1, black and white)."""
         now = next((kind for kind, button in self.kind_buttons.items() if button.isChecked()), "rgb")
         if kinds.KINDS[now].group != group:
             self.kind_buttons[kinds.same_mode(now, group)].setChecked(True)

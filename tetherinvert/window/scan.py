@@ -407,6 +407,7 @@ class ScanPart:
             "crop": self.roll_page.crop_box.isChecked() and rect is not None,
             "flatfield": self._session_flatfield(),
             "compare": self.roll_page.compare_box.isChecked(),
+            "pixel_shift": self._pixel_shift(),
             "orientation": dict(self._orientation),
             "number": number,  # what the operator saw is what the frame gets
         }

@@ -63,6 +63,7 @@ prints on as a better start: your choice per roll.
     .roll.lock             hidden: held while roll.json is changed, so the window and the command line wait for each other
     flatfield.npz          this session's picture of the bare light
     raw/Roll01_001_R.ARW   the exposures, kept so every frame can be rendered again
+    raw/Roll01_001_R.dng   with pixel shift: the exposure's set of shots, merged (see Pixel shift)
     scans/Roll01_001.tif   the scan: flat positive, the master
     scans/Roll01_001_noflat.tif  the same frame without the flat field (if chosen, to compare)
     negative/Roll01_001.tif  linear negative (if chosen)

@@ -27,7 +27,7 @@ roll stays as it is until the wizard is done; **Cancel** or **Finish** bring bac
 
 1. Type the film's name, as you want to see it in the preset list: *Portra 400*.
 2. Choose the light: **Scanlight**, or **Own light** for any other light (see [Lights](lights.md)).
-3. Choose the film type. For colour negative with a Scanlight: **Colour: R, G, B one by one (3 shots)**.
+3. Choose the film type. For colour negative with a Scanlight: **Colour: R, G, B one by one (3 exposures)**.
    For black and white: **Black and white: white LED**.
 4. Click **Next**.
 

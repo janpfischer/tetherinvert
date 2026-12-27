@@ -14,8 +14,8 @@ Each film preset says how the film is lit:
 
 | Mode | Exposures per frame | Calibration finds | Film base |
 |---|---|---|---|
-| **Colour: R, G, B one by one** (3 shots) | red, green, blue, merged into one frame | a level per LED, one shutter | 90 % in every channel: white balanced |
-| **Colour: the light's colour default** (1 shot) | one, all three LEDs lit together | the shutter only; the levels are read from the light | 90 % in the brightest channel, the others lower |
+| **Colour: R, G, B one by one** (3 exposures) | red, green, blue, merged into one frame | a level per LED, one shutter | 90 % in every channel: white balanced |
+| **Colour: the light's colour default** (1 exposure) | one, all three LEDs lit together | the shutter only; the levels are read from the light | 90 % in the brightest channel, the others lower |
 | **Black and white: white LED** | one | the white level, one shutter | 90 % in the brightest channel |
 
 **R, G, B one by one** is what TetherInvert is made for: the cleanest colour separation, and the white
@@ -55,8 +55,8 @@ The modes:
 
 | Mode | Exposures per frame | Calibration finds |
 |---|---|---|
-| **Colour: R, G, B by hand** (3 shots) | red, green, blue; before each one you set the light to that colour alone, prompted | a shutter per colour, with the light at full |
-| **Colour: fixed light** (1 shot) | one, the light as it is | the shutter only |
+| **Colour: R, G, B by hand** (3 exposures) | red, green, blue; before each one you set the light to that colour alone, prompted | a shutter per colour, with the light at full |
+| **Colour: fixed light** (1 exposure) | one, the light as it is | the shutter only |
 | **Black and white** | one, the light as it is | the shutter only |
 
 ### Which mode for which light
@@ -106,8 +106,8 @@ Each frame is then three prompted shots:
 2. **Cancel frame** drops the frame. A frame is kept only once all three are right.
 3. What to set, with the light's note, in the status bar.
 
-Touch only the light's controls between the shots, never the holder or the stand: the three shots
-are aligned for small shifts, not for a turn.
+Touch only the light's controls between the exposures, never the holder or the stand: the three
+exposures are aligned for small shifts, not for a turn.
 
 ### Working with your own light
 

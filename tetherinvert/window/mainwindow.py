@@ -144,6 +144,7 @@ class MainWindow(RollPart, ScanPart, FramesPart, DevelopPart, FinishPart, Preset
         self._hardware.temperature.connect(self._on_temperature)
         self._hardware.exposure.connect(self._on_exposure)
         self._hardware.message.connect(self._say)
+        self._hardware.status.connect(self.log_bar.show)
         self._hardware.busy.connect(self._on_busy)
         self._hardware.calibration_step.connect(self._on_calibration_step)
         self._hardware.calibrated.connect(self._on_calibrated)
@@ -363,6 +364,7 @@ class MainWindow(RollPart, ScanPart, FramesPart, DevelopPart, FinishPart, Preset
         lightroom.stop_button.clicked.connect(self._stop_lightroom)
         for box in (lightroom.lightroom_scans, lightroom.lightroom_prints):
             box.toggled.connect(self._update_buttons)
+        self.roll_page.pixel_shift_box.currentIndexChanged.connect(self._update_buttons)
 
     def _restore(self) -> None:
         s = self._settings
@@ -374,6 +376,8 @@ class MainWindow(RollPart, ScanPart, FramesPart, DevelopPart, FinishPart, Preset
         roll.negative_box.setChecked(s.value("negative", "false") == "true")
         roll.crop_box.setChecked(s.value("crop", "false") == "true")
         roll.compare_box.setChecked(s.value("compare", "false") == "true")
+        saved = str(s.value("pixel_shift", "0"))
+        self._set_pixel_shift(int(saved) if saved.isdigit() else 0)
         self.scan_page.countdown_box.setChecked(s.value("countdown", "false") == "true")
         self.scan_page.countdown_seconds.setValue(int(s.value("countdown_seconds", 3)))
         self.lightroom_panel.lightroom_scans.setChecked(s.value("lightroom_scans", "true") == "true")
@@ -394,6 +398,7 @@ class MainWindow(RollPart, ScanPart, FramesPart, DevelopPart, FinishPart, Preset
         s.setValue("negative", "true" if roll.negative_box.isChecked() else "false")
         s.setValue("crop", "true" if roll.crop_box.isChecked() else "false")
         s.setValue("compare", "true" if roll.compare_box.isChecked() else "false")
+        s.setValue("pixel_shift", self._pixel_shift())
         s.setValue("countdown", "true" if self.scan_page.countdown_box.isChecked() else "false")
         s.setValue("countdown_seconds", self.scan_page.countdown_seconds.value())
         s.setValue("lightroom_scans", "true" if self.lightroom_panel.lightroom_scans.isChecked() else "false")

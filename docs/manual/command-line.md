@@ -21,6 +21,8 @@ tetherinvert scan ~/Scans/Roll01 --preset "Portra 400" --negative --retake
 tetherinvert scan ~/Scans/Roll01 --preset "Portra 400" --compare
 tetherinvert scan ~/Scans/Roll01 --preset "Portra 400" --turn 90 --mirror
 tetherinvert scan ~/Scans/Roll01 --preset "Portra 400" --number 00
+tetherinvert flatfield ~/Scans/Roll01 --preset "Portra 400" --pixel-shift 4
+tetherinvert scan ~/Scans/Roll01 --preset "Portra 400" --pixel-shift 4   # or 16; kept for the roll, off ends it
 tetherinvert render ~/Scans/Roll01 --negative --crop --primaries prophoto --no-flatfield
 
 tetherinvert develop ~/Scans/Roll01 3 converted
@@ -53,6 +55,7 @@ tetherinvert lightroom ~/Scans/Roll01/scans ~/Scans/Roll01/prints
 | `TETHERINVERT_HOME` | Where presets and notes live instead of `~/.tetherinvert` |
 | `TETHERINVERT_SIM=1` | Same as `--sim` |
 | `TETHERINVERT_NO_LIGHT=1` | Same as `--no-light` |
+| `TETHERINVERT_SIM_PIXEL_SHIFT` | With `--sim`, the simulated camera's Pixel Shift as its menu would set it: shots per release (4 or 16), 0 off |
 | `TETHERINVERT_SIM_PICTURES` | With `--sim`, a folder of photos (JPEG, TIFF, PNG) the simulated roll shows: frame *n* is the *n*th by name, starting over past the last |
 | `TETHERINVERT_PORT` | The Scanlight's serial port, when the automatic choice is wrong |
 | `TETHERINVERT_LIGHTROOM_WAIT` | Seconds `tetherinvert lightroom` waits for the plug-in (default 120) |

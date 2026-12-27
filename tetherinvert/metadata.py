@@ -81,7 +81,7 @@ FILM = (
     ("DateDeveloped", "developed"), ("DateShotTo", "shot_to"),
 )  # fmt: skip
 # TetherInvert Scan: what the program knows about the scan, filled in by itself.
-SCAN = ("Roll", "Frame", "File", "Camera", "Light", "Preset", "Exposure", "FlatField", "Scanned", "Base", "Corrections", "Software")
+SCAN = ("Roll", "Frame", "File", "Camera", "Light", "Preset", "Exposure", "PixelShift", "FlatField", "Scanned", "Base", "Corrections", "Software")
 
 FILE_KINDS = {"flat": "flat positive", "linear": "linear negative", "print": "print", "jpeg": "print as JPEG"}
 BASE_NAMES = {"flat": "Flat", "converted": "Converted", "converted white": "Converted + white"}
@@ -310,7 +310,8 @@ def scanning(context: dict, light: str = "") -> list[tuple[str, str]]:
     lines = [
         ("Scanned with", context.get("Camera", "")), ("Light", light), ("Preset", context.get("Preset", "")), ("Exposure", context.get("Exposure", "")),
         ("Flat field", f"captured {flat[1]}" if flat else "none"),
-        ("Per frame", "roll and frame number, scan time, light, for prints the base and corrections"), ("Software", context.get("Software", "")),
+        ("Per frame", "roll and frame number, scan time, light, pixel shift, for prints the base and corrections"),
+        ("Software", context.get("Software", "")),
     ]  # fmt: skip
     return [(label, value) for label, value in lines if value]
 
@@ -356,6 +357,8 @@ def xmp(roll, frame, kind: str, suffix: str = "", made: Optional[dict] = None, c
     if frame.light:
         levels = lit[1] if lit is not None and lit[0] == frame.kind else None  # the roll's preset, if the frame was scanned with its kind
         scan["Light"] = ", ".join(filter(None, [frame.light, kinds.KINDS[frame.kind].lit(levels)]))  # an own light's note says it all
+    if frame.pixel_shift:
+        scan["PixelShift"] = f"{frame.pixel_shift} shots per exposure"
     applied = flat is not None and flat[0] == frame.kind and suffix != "_noflat"
     scan["FlatField"] = f"captured {flat[1]}" if applied else "none"
     if frame.scanned:

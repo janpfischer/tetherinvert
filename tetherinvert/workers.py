@@ -70,6 +70,7 @@ class Hardware(QObject):
     temperature = Signal(object)  # the Scanlight's LED temperature in °C, None when it has sent none
     exposure = Signal(dict)  # iso, shutter, aperture as the camera reports them; None where it cannot
     message = Signal(str)
+    status = Signal(str)  # a passing state, shown and not logged: a pixel-shift set's shots coming in
     busy = Signal(bool)
     calibration_step = Signal(object)  # a calibrate.Step: a shot with its histogram, or the shutter solved
     calibrated = Signal(str, str)  # the end of a calibration: (the preset's name, "") once saved, ("", why not) otherwise
@@ -306,7 +307,8 @@ class Hardware(QObject):
 
     def _scan(self, scanner: Scanner, folder: str, preset: Preset, retake: bool, settings: dict) -> None:
         roll = Roll.open(Path(folder))
-        roll.set_settings(**{key: settings[key] for key in ("rect", "crop", "flatfield", "compare")})  # the window's, stored by the job that uses them
+        kept = ("rect", "crop", "flatfield", "compare", "pixel_shift")
+        roll.set_settings(**{key: settings[key] for key in kept if key in settings})  # the window's, stored by the job that uses them
         shots = scanner.begin_scan(roll, preset, retake, orientation=settings.get("orientation"), number=settings.get("number"))
         if shots.prompted:  # own-rgb: each shot waits for the operator, as its own job (`shoot`)
             self._frame_scan = shots
@@ -316,7 +318,7 @@ class Hardware(QObject):
             set_by_hand(scanner.camera, preset.kind, "O")  # only the simulator
             while not shots.complete:
                 self.message.emit(f"Exposing {shots.next_letter}…")
-                shots.shoot()
+                shots.shoot(self.status.emit)
             frame = shots.finish()
         finally:
             shots.cancel()
@@ -341,7 +343,7 @@ class Hardware(QObject):
         set_by_hand(scanner.camera, preset.kind, letter)  # only the simulator
         try:
             with film_removed(scanner.camera):
-                planes, worked = scanner.flat_colour(preset, letter)
+                planes, worked = scanner.flat_colour(preset, letter, pixel_shift=Roll.open(Path(flat["folder"])).pixel_shift)
         except WrongColour as exc:
             self.prompt.emit("flat", letter, str(exc))
             return
@@ -363,7 +365,7 @@ class Hardware(QObject):
         set_by_hand(scanner.camera, shots.preset.kind, letter)  # only the simulator
         self.message.emit(f"Exposing {EXPOSURES[letter].name}…")
         try:
-            shots.shoot()
+            shots.shoot(self.status.emit)
         except WrongColour as exc:
             self.prompt.emit("scan", letter, str(exc))
             return

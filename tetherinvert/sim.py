@@ -23,9 +23,12 @@ import numpy as np
 import tifffile
 
 from . import paths
+from .camera import EXTRA_SHOTS, CameraError, wrong_set
 from .kinds import EXPOSURES
+from .pixelshift import OFFSETS
 
 SENSOR = (2000, 3000)  # rows, columns; RGGB
+UNSTEADY_PX = 0.4  # how far the film creeps from one shot of an unsteady pixel-shift set to the next
 BLACK, WHITE = 512, 16383
 RESPONSE = np.array([0.010, 0.045, 0.110], np.float32)  # clear-light signal per LED count per second, ISO 100
 WHITE_RESPONSE = np.array([0.020, 0.032, 0.026], np.float32)
@@ -224,6 +227,7 @@ class Bench:
     def camera(self) -> "SimCamera":
         camera = SimCamera(self.lamp or self.light, falloff=(0.20, 0.15, 0.25))  # uneven light, so the flat field has work to do
         camera.manual_lens = os.environ.get("TETHERINVERT_SIM_MANUAL_LENS") == "1"
+        camera.pixel_shift = int(os.environ.get("TETHERINVERT_SIM_PIXEL_SHIFT") or 0)  # stands in for the camera's menu
         camera.pictures = pictures(os.environ.get("TETHERINVERT_SIM_PICTURES"))
         return camera
 
@@ -249,6 +253,8 @@ class SimCamera:
         self._cache: dict[tuple[int, int, int, Optional[Path]], np.ndarray] = {}
         self.frame = 1  # the negative in the holder: the roll's first
         self.shake = shake  # (dx, dy) in pixels: green is displaced by +shake, blue by -shake
+        self.pixel_shift = 0  # the camera menu's Pixel Shift: shots per release, 0 off
+        self.unsteady = 0  # this many pixel-shift sets to come move: the film creeps UNSTEADY_PX from shot to shot
         self.last_name = "capt_SIM00001.DNG"
 
     def open(self) -> None:
@@ -313,16 +319,42 @@ class SimCamera:
         return sorted((key, value) for key, value in self._settings.items() if self.get(key))
 
     def capture(self, stem: Path, check: bool = True) -> Path:
-        r, g, b, w = self._light.color
+        if self.pixel_shift and check:  # a whole set came: the real camera refuses it so (camera.py)
+            raise CameraError(EXTRA_SHOTS)
+        self._advance(stem)
+        return self._still(stem)
+
+    def capture_set(self, stem: Path, shots: int, progress=lambda done, total: None) -> list[Path]:
+        """One release with Pixel Shift on: the sensor moved by a pixel between the shots, as OFFSETS has it."""
+        if self.pixel_shift != shots:
+            raise CameraError(wrong_set(self.pixel_shift or 1, shots))
+        self._advance(stem)
+        creep = UNSTEADY_PX if self.unsteady else 0.0
+        self.unsteady = max(0, self.unsteady - 1)
+        files = []
+        for index, (dx, dy) in enumerate(OFFSETS[shots]):
+            files.append(self._still(Path(f"{stem}_{index + 1}"), (dx + creep * index, float(dy))))
+            progress(index + 1, shots)
+        return files
+
+    def _advance(self, stem: Path) -> None:
+        """The next negative into the holder, when a still is named for another frame than the last."""
         frame, _, letter = Path(stem).name.rpartition("_")
         if frame and letter in EXPOSURES:
             if self._shooting is not None and frame != self._shooting:
                 self.frame += 1
             self._shooting = frame
+
+    def _still(self, stem: Path, sensor: tuple[float, float] = (0.0, 0.0)) -> Path:
+        """One shot as a Bayer DNG, its sensor `sensor` (x, y) pixels from where it rests."""
+        r, g, b, w = self._light.color
         film = self._film(*SENSOR)
         if any(self.shake) and (g or b) and not r:  # the film drifts between the three exposures
             sign = 1.0 if g else -1.0
             matrix = np.float32([[1, 0, sign * self.shake[0]], [0, 1, sign * self.shake[1]]])
+            film = cv2.warpAffine(film, matrix, (SENSOR[1], SENSOR[0]), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+        if any(sensor):  # the sensor moved: photosite (y, x) sees the film at (y + sensor y, x + sensor x)
+            matrix = np.float32([[1, 0, -sensor[0]], [0, 1, -sensor[1]]])
             film = cv2.warpAffine(film, matrix, (SENSOR[1], SENSOR[0]), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
         signal = self._signal(film)
         cfa = np.empty(SENSOR, np.float32)  # each photosite sees the scene at its own position

@@ -4,7 +4,7 @@ On disk a roll is a folder:
 
     MyRoll/
         roll.json              preset used, picture rectangle, metadata, frames and their measured points
-        raw/MyRoll_001_R.ARW   the exposures, kept so every frame can be rendered again
+        raw/MyRoll_001_R.ARW   the exposures, kept so every frame can be rendered again (a pixel-shift set merged: MyRoll_001_R.dng)
         scans/MyRoll_001.tif   flat positive, the master
         negative/MyRoll_001.tif  linear negative (optional)
         prints/MyRoll_001.tif  print: the flat positive developed with the frame's base and corrections
@@ -34,7 +34,7 @@ from urllib.parse import quote
 import numpy as np
 import tifffile
 
-from . import development, invert, jpegio, metadata, orient, paths, preview
+from . import development, invert, jpegio, metadata, orient, paths, pixelshift, preview
 from .calibrate import THIRDS, TARGET, TOLERANCE, Calibration, Calibrator, Roi, Step, WrongColour, channels, true_seconds, usable_ladder
 from .flatfield import FlatField
 from .kinds import EXPOSURES, KINDS
@@ -45,6 +45,8 @@ from .tiffio import rewrite_tiff, set_xmp, write_tiff
 
 SETTLE_S = 0.4  # after switching the LED, before the shutter
 MIN_RAW_BYTES = 1_000_000
+SET_ATTEMPTS = 3  # pixel-shift sets shot for one exposure before a scan gives up on one that keeps moving
+REFUSED_SET = "pixel-shift"  # in ~/.tetherinvert/failed/: the shots of the last set a scan gave up on
 # Share of a colour's photosites in the picture area at the sensor ceiling above which a scan is
 # reported as clipped. Calibration leaves the base about 0.15 stop of headroom, so a third of a stop
 # more light (an f-stop ring moved, a thinner film strip) can clip the base in green over half the
@@ -198,7 +200,7 @@ class PresetStore:
 
 _ROLL_LOCK = threading.Lock()  # one change at a time in this process; LOCK_FILE does it between processes
 LOCK_FILE = ".roll.lock"  # in the roll folder, hidden; Lightroom watches only scans/ and prints/, so never sees it
-ROLL_SETTINGS = ("rect", "crop", "flatfield", "compare", "matched", "per_channel", "primaries")  # what set_settings takes
+ROLL_SETTINGS = ("rect", "crop", "flatfield", "compare", "matched", "per_channel", "primaries", "pixel_shift")  # what set_settings takes
 SHEET_DEFAULTS = {"rebate": True, "sprockets": False}  # the contact sheet's options for a roll that set none: film strips, no holes
 # The prints' JPEG for a roll that set none: not written; when on, at quality 90 and full size (`edge` 0, else px on the long side),
 # with the roll's metadata (`strip`: none at all, to share them anonymously).
@@ -223,6 +225,7 @@ class Frame:
     metadata: Optional[dict] = None  # the operator's: aperture, shutter, date, note, keywords, keywords_left_out (metadata.py)
     light: Optional[str] = None  # the light it was scanned under (its describe()), for the files' TetherInvert Scan
     scanned: Optional[float] = None  # when it was scanned
+    pixel_shift: int = 0  # the shots each exposure was merged from (pixelshift.py); 0: one shot each
 
 
 @dataclass
@@ -236,6 +239,7 @@ class Roll:
     flatfield: bool = True  # apply the roll's flat field, when it has one
     compare: bool = False  # also write every file without the flat field, to compare
     matched: bool = False  # the prints developed with points shared across the roll, so its colour and density match
+    pixel_shift: int = 0  # shots per exposure, the camera's Pixel Shift on (pixelshift.SIZES); 0: one. A session continued starts with it
     preset: Optional[dict] = None  # the preset the roll is scanned with, as it was when it was started: continuing uses this copy
     next: Optional[int] = None  # the number the next scan gets, when set (the first-frame question, the counter); None = after the last frame
     metadata: dict = field(default_factory=dict)  # the operator's roll fields (metadata.ROLL_FIELDS), written into every TIFF
@@ -284,14 +288,16 @@ class Roll:
         vars(self).update(vars(Roll._parse(self.folder, text)))  # as written: tuples are lists now, as they are for every reader
 
     @staticmethod
-    def start(folder: Path, preset: Preset, flatfield: bool) -> "Roll":
+    def start(folder: Path, preset: Preset, flatfield: bool, pixel_shift: Optional[int] = None) -> "Roll":
         """A session starts or continues: from now on the folder is this roll, even before its first
         frame. A roll keeps the preset copy it has (it is scanned with that); the flat-field choice
-        is this session's."""
+        is this session's, and so is `pixel_shift` when given (its flat field takes sets then)."""
 
         def change(roll: Roll) -> None:
             roll.preset = roll.preset or asdict(preset)
             roll.flatfield = flatfield
+            if pixel_shift is not None:
+                roll.pixel_shift = pixel_shift
 
         roll = Roll(Path(folder))
         roll._change(change)
@@ -658,7 +664,8 @@ class Scanner:
 
         own-rgb: `prompt(letter, problem)` before each colour's shot, as for `scan`; a shot of the
         wrong colour is asked for again. The window takes them as separate jobs (`flat_colour`,
-        then `finish_flatfield`)."""
+        then `finish_flatfield`). With the roll's Pixel Shift on, the camera's is too: each release
+        brings a set, and the first shot of it is the flat field's."""
         planes, worked = {}, {}
         for letter in KINDS[preset.kind].exposures if KINDS[preset.kind].prompted else (None,):
             problem = ""
@@ -668,7 +675,7 @@ class Scanner:
                         raise ScanError("this preset's flat field is shot colour by colour, each shot prompted")
                     prompt(letter, problem)
                 try:
-                    found, exposure = self.flat_colour(preset, letter, cancelled)
+                    found, exposure = self.flat_colour(preset, letter, cancelled, roll.pixel_shift)
                     break
                 except WrongColour as exc:
                     problem = str(exc)
@@ -676,10 +683,13 @@ class Scanner:
             worked.update(exposure)
         return self.finish_flatfield(roll, preset, planes, worked)
 
-    def flat_colour(self, preset: Preset, letter: Optional[str] = None, cancelled: Callable[[], bool] = lambda: False) -> tuple[dict, dict]:
+    def flat_colour(
+        self, preset: Preset, letter: Optional[str] = None, cancelled: Callable[[], bool] = lambda: False, pixel_shift: int = 0
+    ) -> tuple[dict, dict]:
         """The bare-light shots of one colour (`letter`, own-rgb), or of every exposure (None):
         {letter: plane} and {letter: the exposure that worked}. Light, aperture and ISO stay as
-        they are; for an own light only the shutter moves, down to FLAT_FASTEST_S."""
+        they are; for an own light only the shutter moves, down to FLAT_FASTEST_S. With
+        `pixel_shift` the camera brings a set of that many shots per release; its first is used."""
         self._apply(preset)
         lamp = self.lamp(preset.kind)
         # First guess per exposure: what worked for this preset last time, else the preset's
@@ -690,8 +700,9 @@ class Scanner:
             channel.name: before.get(channel.name) or max(channel.nominal(preset.levels), 1) * true_seconds(preset.shutter_for(channel.name)) / BARE_LIGHT_GUESS
             for channel in exposures
         }
+        camera = pixelshift.FirstShot(self.camera, pixel_shift) if pixel_shift else self.camera
         with tempfile.TemporaryDirectory(prefix="tetherinvert-") as scratch:
-            calibrator = Calibrator(lamp, self.camera, Path(scratch), self._settle_s, self._log, cancelled)
+            calibrator = Calibrator(lamp, camera, Path(scratch), self._settle_s, self._log, cancelled)
             try:
                 planes, worked = calibrator.bare_light(preset.kind, start, preset.levels, letters=tuple(channel.name for channel in exposures))
             finally:
@@ -860,16 +871,18 @@ def colour_check(path: Path, sensor: int, area: Roi) -> None:
 
 
 class FrameScan:
-    """One frame being exposed (Scanner.begin_scan): one shot per exposure of its kind, into a
+    """One frame being exposed (Scanner.begin_scan): one RAW per exposure of its kind, into a
     staging folder under raw/, and only a complete frame is moved into place (`finish`), so a
-    cancelled or failed frame leaves nothing behind (`cancel`). Each shot can be its own job: the
-    window shoots an own-rgb frame colour by colour, as the operator sets the light."""
+    cancelled or failed frame leaves nothing behind (`cancel`). Each exposure can be its own job:
+    the window shoots an own-rgb frame colour by colour, as the operator sets the light. With the
+    roll's Pixel Shift on, an exposure is a set of shots, merged into its RAW (pixelshift.py)."""
 
     def __init__(self, scanner: "Scanner", lamp, roll: Roll, preset: Preset, number: int, retake: bool, orientation, levels, base, shutters) -> None:
         self._scanner, self._lamp, self.roll, self.preset = scanner, lamp, roll, preset
         self.number, self._retake, self._orientation = number, retake, orientation
         self._levels, self._base, self._shutters = levels, base, shutters
         self.prompted = KINDS[preset.kind].prompted
+        self.pixel_shift = roll.pixel_shift  # as the frame starts: every exposure of it is shot the same way
         self._letters = list(KINDS[preset.kind].exposures)
         raw_dir = roll.folder / "raw"
         raw_dir.mkdir(parents=True, exist_ok=True)
@@ -890,26 +903,72 @@ class FrameScan:
     def next_letter(self) -> str:
         return self._letters[len(self._staged)]
 
-    def shoot(self) -> Path:
-        """The next exposure. A prompted one is checked for its colour first, and refused (WrongColour) if wrong."""
+    def shoot(self, progress: Callable[[str], None] = lambda text: None) -> Path:
+        """The next exposure. A prompted one is checked for its colour first, and refused (WrongColour)
+        if wrong. `progress` hears a pixel-shift set's shots come in; how still it was, and a set
+        shot again, go to the scanner's log."""
         letter, camera = self.next_letter, self._scanner.camera
         shutter = self._shutters[letter]
         if camera.get("shutter") != shutter and not camera.set("shutter", shutter):
             raise ScanError(f"the camera did not accept shutter {shutter}; is it in manual mode?")
         self._lamp.set(*EXPOSURES[letter].light(self._levels))
         time.sleep(self._scanner._settle_s)
-        path = camera.capture(self._staging / f"{paths.stem(self.roll.name, self.number)}_{letter}")
-        if path.stat().st_size < MIN_RAW_BYTES:
-            path.unlink(missing_ok=True)
-            raise ScanError(f"{path.name} is only {path.stat().st_size} bytes; the camera misfired")
-        if self.prompted:
+        stem = self._staging / f"{paths.stem(self.roll.name, self.number)}_{letter}"
+        if self.pixel_shift:
+            path = self._shoot_set(stem, letter, progress)
+        else:
+            path = camera.capture(stem)
             try:
-                colour_check(path, EXPOSURES[letter].sensors[0], Roi(*self.roll.rect) if self.roll.rect else Roi(0.0, 0.0, 1.0, 1.0))
-            except WrongColour:
+                self._check_shot(path, letter)
+            except (ScanError, WrongColour):
                 path.unlink(missing_ok=True)
                 raise
         self._staged.append(path)
         return path
+
+    def _check_shot(self, path: Path, letter: Optional[str]) -> None:
+        """Refuse a shot the camera misfired, or, prompted, one not of `letter`'s colour (WrongColour)."""
+        size = path.stat().st_size
+        if size < MIN_RAW_BYTES:
+            raise ScanError(f"{path.name} is only {size} bytes; the camera misfired")
+        if self.prompted and letter is not None:
+            colour_check(path, EXPOSURES[letter].sensors[0], self._area())
+
+    def _area(self) -> Roi:
+        return Roi(*self.roll.rect) if self.roll.rect else Roi(0.0, 0.0, 1.0, 1.0)
+
+    def _shoot_set(self, stem: Path, letter: str, progress: Callable[[str], None]) -> Path:
+        """One exposure as a pixel-shift set: checked as soon as it is in and shot again if it moved,
+        up to SET_ATTEMPTS sets; a still one merged into the exposure's RAW, and its shots deleted."""
+        exposure, camera = EXPOSURES[letter], self._scanner.camera
+        colour = exposure.sensors[0] if len(exposure.sensors) == 1 else 1  # one LED: its own colour; white light: green, the most photosites
+        steady, kept = None, None
+        for attempt in range(1, SET_ATTEMPTS + 1):
+            files = camera.capture_set(stem, self.pixel_shift, lambda done, total: progress(f"Exposing {exposure.name}: shot {done} of {total}…"))
+            refused = False
+            try:
+                for index, file in enumerate(files):
+                    self._check_shot(file, letter if index == 0 else None)  # one shot tells the light's colour
+                shots = pixelshift.read_set(files)
+                steady = pixelshift.check(shots, colour, self._area())
+                if steady.still:
+                    path = Path(f"{stem}.dng")
+                    note = f"TetherInvert pixel shift: {len(shots)} shots of {Path(stem).name} ({exposure.name}) merged, no colour interpolated."
+                    pixelshift.write(path, pixelshift.merge(shots, exposure.sensors), shots[0].top, getattr(camera, "model", ""), note)
+                    self._scanner._log(f"{exposure.name} pixel-shift set: {steady.describe()}")
+                    return path
+                refused = attempt == SET_ATTEMPTS
+            finally:
+                if refused:
+                    kept = _keep_refused(files)
+                for file in files:
+                    file.unlink(missing_ok=True)
+            if attempt < SET_ATTEMPTS:
+                self._scanner._log(f"The {exposure.name} pixel-shift set moved ({steady.describe()}): shooting it again…")
+        raise ScanError(
+            f"The {exposure.name} pixel-shift set moved {SET_ATTEMPTS} times in a row ({steady.describe() if steady else 'not measured'}). "
+            f"Check that the stand, the holder and the light are still, then scan the frame again. The last set's shots are kept in {kept}."
+        )
 
     def finish(self) -> Frame:
         """Move the complete frame into place and record it in the roll."""
@@ -922,7 +981,7 @@ class FrameScan:
             files.append(str(final.relative_to(self.roll.folder)))
         self.cancel()
         preset = self.preset
-        frame = Frame(self.number, files, preset.name, preset.kind, list(self._base), list(preset.roi))
+        frame = Frame(self.number, files, preset.name, preset.kind, list(self._base), list(preset.roi), pixel_shift=self.pixel_shift)
         own = not KINDS[preset.kind].scanlight
         frame.light, frame.scanned = (preset.light_note or None) if own else _describe(self._lamp), time.time()
         frame.orientation = orient.normal(self._orientation) if self._orientation else None
@@ -942,6 +1001,17 @@ class FrameScan:
             self._lamp.set(*framing)
         if self.prompted:
             self._scanner.camera.set("shutter", self.preset.shutter)  # the live view as calibrated, not on blue's shutter
+
+
+def _keep_refused(files: list[Path]) -> Path:
+    """The shots of a pixel-shift set a scan gave up on, moved to ~/.tetherinvert/failed/pixel-shift/
+    to see why: only the last such set, since 16 shots are half a gigabyte."""
+    folder = home() / "failed" / REFUSED_SET
+    shutil.rmtree(folder, ignore_errors=True)
+    folder.mkdir(parents=True)
+    for file in files:
+        shutil.move(str(file), folder / file.name)
+    return folder
 
 
 def usable_flat(roll: Roll, kind: str) -> Optional[FlatField]:
@@ -984,7 +1054,9 @@ def load_frame(roll: Roll, frame: Frame, plain_too: bool = False) -> tuple[np.nd
     raws = [roll.folder / name for name in frame.files]
     flat = usable_flat(roll, frame.kind)  # none taken under another light
     anchor = flat.at(frame.roi) if flat else (1.0, 1.0, 1.0)
-    note = ", flat-field corrected" if flat else ""
+    note = (f", each a pixel-shift set of {frame.pixel_shift} shots, no colour interpolated" if frame.pixel_shift else "") + (
+        ", flat-field corrected" if flat else ""
+    )
     plain = None
     if len(raws) == 1:  # one exposure lit every channel: nothing to merge or register
         image = decode_linear(raws[0])

@@ -56,11 +56,11 @@ def method(kind: str) -> tuple[str, bool]:
 
 
 def summary(kind: Kind) -> str:
-    """A list row's second line: the film and its shots per frame."""
+    """A list row's second line: the film and its exposures per frame."""
     if not kind.colour:
         return "Black and white"
-    shots = len(kind.exposures)
-    return f"Colour · {shots} shot{'s' if shots != 1 else ''}"
+    count = len(kind.exposures)
+    return f"Colour · {count} exposure{'s' if count != 1 else ''}"
 
 
 def divider() -> QFrame:
@@ -125,7 +125,7 @@ class MethodMark(QWidget):
 
 
 class PresetRow(QPushButton):
-    """A preset in the list: the mark of how it scans, its name, film type and shots, and the date it was calibrated. A
+    """A preset in the list: the mark of how it scans, its name, film type and exposures, and the date it was calibrated. A
     checkable button, so it takes the keyboard and says it is chosen; laid out inside, so it is as
     big as its layout (a button's own size hint knows only its text)."""
 

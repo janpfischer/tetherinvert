@@ -1,7 +1,8 @@
 """The Finish step: the roll's prints, written in a batch (Develop's corrections, development.py), and
-their JPEGs with their options, kept for the roll; the contact sheet (contact.py), every page of it shown as it will be written, and written on the render
-thread and opened when done; the roll's metadata, edited on Roll; rendering the roll again from its
-RAW files, and deleting them. The camera is not needed.
+their JPEGs with their options, kept for the roll; the contact sheet (contact.py), every page of it
+shown as it will be written, and written on the render thread and opened when done; the roll's
+metadata, edited on Roll; the roll folder, opened in the file manager; rendering the roll again from
+its RAW files, and deleting them. The camera is not needed.
 
 The pages of the sheet are made on the preview thread (`Previewer.make_sheet`): developing every frame
 takes about 1.5 s for 36. Only while Finish is shown, and again whenever roll.json changes (options,
@@ -203,6 +204,12 @@ class FinishPage(QWidget):
         jpeg.addWidget(self.jpeg_quality)
         jpeg.addWidget(self.jpeg_edge)
         prints_column.addLayout(jpeg)
+        self.jpeg_strip = QCheckBox("Strip metadata from JPEG")
+        self.jpeg_strip.setToolTip(
+            "No metadata in the JPEGs: no author, copyright, camera, dates, keywords, notes, film or scanning details. "
+            "The colour profile stays. The TIFFs keep everything. Kept for the roll"
+        )
+        prints_column.addWidget(self.jpeg_strip)
         self.print_button = QPushButton()
         style.set_role(self.print_button, "primary")
         self.print_button.setMinimumHeight(40)
@@ -249,7 +256,10 @@ class FinishPage(QWidget):
             place += 2 if wide else 1
         about_column.addLayout(grid)
 
-        files, files_column = style.panel("The roll's files")
+        files, files_column = style.panel()
+        self.folder_button = QPushButton("Open folder")
+        self.folder_button.setToolTip("The roll folder, in the file manager")
+        files_column.addLayout(_heading("The roll's files", self.folder_button))
         self.path_label = style.label("—", "data")
         files_column.addWidget(self.path_label)
         self.roll_button = QPushButton("Render roll again")
@@ -382,6 +392,12 @@ class FinishPart:
         """Show a file in the program the system has for it: Preview, for the contact sheet."""
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
 
+    def _open_roll_folder(self) -> None:
+        """The roll folder in the file manager: Finder, Explorer."""
+        folder = self._roll_folder()
+        if folder is not None and folder.is_dir():
+            self._open_file(folder)
+
     def _set_jpeg_option(self, key: str, value) -> None:
         """A JPEG option, kept for the roll: the prints due follow it."""
         folder = self._roll_folder()
@@ -394,6 +410,7 @@ class FinishPart:
         """The JPEG options as the roll has them; set without the signals that store them."""
         page = self.finish_page
         page.jpeg_box.setChecked(options["on"])
+        page.jpeg_strip.setChecked(options["strip"])
         with QSignalBlocker(page.jpeg_quality):
             page.jpeg_quality.setValue(options["quality"])
         if page.jpeg_edge.findData(options["edge"]) < 0:  # set on the command line
@@ -495,7 +512,8 @@ class FinishPart:
         page = self.finish_page
         fields = now.roll.metadata if now.roll is not None else {}
         page.metadata_note.setText(
-            "Written into every TIFF and JPEG of the roll." if now.roll is not None
+            "Written into every TIFF of the roll; its JPEGs are stripped of it." if now.roll is not None and (now.roll.jpeg_wanted() or {}).get("strip")
+            else "Written into every TIFF and JPEG of the roll." if now.roll is not None
             else "Written when its session starts; the fields are on Roll." if now.state == "new"
             else "No roll chosen."
         )  # fmt: skip
@@ -516,12 +534,13 @@ class FinishPart:
         self._show_finish_metadata(now)
         page.path_label.setText(shown_path(now.folder))
         page.path_label.setToolTip(str(now.folder) if now.folder is not None else "")
+        page.folder_button.setEnabled(now.folder is not None and now.folder.is_dir())
         page.roll_button.setEnabled(now.has_frames and now.has_raws)
         page.roll_button.setText("Render roll again" + (f"  ({self._pending} rendering)" if self._pending else ""))
         page.clean_button.setEnabled(now.idle and self._pending == 0 and now.has_raws)
         page.contact_button.setEnabled(now.has_frames and not self._writing_sheet)
         page.jpeg_box.setEnabled(now.roll is not None)
-        for widget in (page.jpeg_quality, page.jpeg_edge):
+        for widget in (page.jpeg_quality, page.jpeg_edge, page.jpeg_strip):
             widget.setEnabled(now.roll is not None and page.jpeg_box.isChecked())
         rebate = page.sheet_options["rebate"]
         rebate.setEnabled(now.roll is not None)

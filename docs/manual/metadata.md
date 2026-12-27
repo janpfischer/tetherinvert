@@ -8,7 +8,8 @@ TetherInvert keeps two kinds of metadata for every frame:
   these by itself.
 
 Both go into every TIFF of the roll (`scans/`, `prints/`, `negative/`) and the prints' JPEGs
-(`prints-jpeg/`) as XMP, so they travel with the file to any editor. Camera, film and dates also appear on the [contact sheet](contact-sheet.md).
+(`prints-jpeg/`) as XMP, so they travel with the file to any editor. A roll can
+[strip](finishing.md#jpeg) all of it from the JPEGs, to share them anonymously. Camera, film and dates also appear on the [contact sheet](contact-sheet.md).
 For how the fields appear in Lightroom, see [Lightroom Classic](lightroom.md#metadata-in-lightroom).
 
 ## The roll

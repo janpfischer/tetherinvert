@@ -19,7 +19,7 @@ import sys  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
-from tetherinvert import invert, sim  # noqa: E402
+from tetherinvert import invert, jpegio, sim  # noqa: E402
 from tetherinvert.session import PresetStore, Roll  # noqa: E402
 from tetherinvert.window.viewer import LIVE, Request  # noqa: E402
 from tetherinvert.wizard import DONE, FAILED  # noqa: E402
@@ -2357,10 +2357,10 @@ def test_the_prints_are_made_on_finish_and_its_count_follows_them(tmp_path, monk
         assert steps == [(1, 2), (2, 2)]  # told after each print, not only at the end
         assert page.prints_meter.fraction == 1.0 and window.rail.buttons["develop"].badge == ""
         # JPEGs, kept for the roll: the prints are current, so only their JPEGs are due.
-        assert not page.jpeg_box.isChecked() and not page.jpeg_quality.isEnabled() and not page.jpeg_edge.isEnabled()
-        assert (page.jpeg_quality.value(), page.jpeg_edge.currentText()) == (90, "Full size")
+        assert not page.jpeg_box.isChecked() and not page.jpeg_quality.isEnabled() and not page.jpeg_edge.isEnabled() and not page.jpeg_strip.isEnabled()
+        assert (page.jpeg_quality.value(), page.jpeg_edge.currentText(), page.jpeg_strip.isChecked()) == (90, "Full size", False)
         page.jpeg_box.click()
-        assert Roll.open(rolls / "R").jpeg == {"on": True} and page.jpeg_quality.isEnabled() and page.jpeg_edge.isEnabled()
+        assert Roll.open(rolls / "R").jpeg == {"on": True} and page.jpeg_quality.isEnabled() and page.jpeg_edge.isEnabled() and page.jpeg_strip.isEnabled()
         both = "16-bit TIFF into prints/, sRGB JPEG into prints-jpeg/."
         assert shown() == ("0 / 2", f"Frames 1 and 2 need their JPEG written. {both}", "Print 2 frames", True)
         page.jpeg_quality.setValue(80)
@@ -2369,6 +2369,12 @@ def test_the_prints_are_made_on_finish_and_its_count_follows_them(tmp_path, monk
         page.print_button.click()
         wait(app, lambda: shown() == ("2 / 2", f"Every print is up to date. {both}", "Prints up to date", False))
         assert "Wrote 2 JPEGs." in window.log_bar.text() and len(list((rolls / "R" / "prints-jpeg").glob("*.jpg"))) == 2
+        page.jpeg_strip.click()  # TetherInvert's own metadata left out: the JPEGs are due again
+        assert Roll.open(rolls / "R").jpeg["strip"] is True and page.metadata_note.text() == "Written into every TIFF of the roll; its JPEGs are stripped of it."
+        assert shown() == ("0 / 2", f"Frames 1 and 2 need their JPEG written. {both}", "Print 2 frames", True)
+        page.print_button.click()
+        wait(app, lambda: shown() == ("2 / 2", f"Every print is up to date. {both}", "Prints up to date", False))
+        assert jpegio.read_xmp(rolls / "R" / "prints-jpeg" / "R_001.jpg") is None
         Roll.open(rolls / "R").set_jpeg({"edge": 2500})  # from the command line: shown though the box does not offer it
         window._refresh_strip()
         assert page.jpeg_edge.currentText() == "2500 px" and Roll.open(rolls / "R").jpeg["edge"] == 2500
@@ -2396,11 +2402,13 @@ def test_the_prints_are_made_on_finish_and_its_count_follows_them(tmp_path, monk
 
 def test_edit_on_finish_opens_the_roll_form_and_what_is_saved_there_shows_on_finish(tmp_path, monkeypatch):
     """The roll's metadata is shown on Finish, read-only; Edit… opens the one form on Roll, with its first
-    field to type in, and Save metadata there is what Finish shows."""
+    field to type in, and Save metadata there is what Finish shows. Open folder shows the roll folder."""
     monkeypatch.setenv("TETHERINVERT_HOME", str(tmp_path / "home"))
     from tetherinvert.window.mainwindow import MainWindow
 
     rolls = rolled(tmp_path, frames=1)
+    opened = []
+    monkeypatch.setattr(MainWindow, "_open_file", lambda self, path: opened.append(path))
     app = QApplication.instance() or QApplication([])
     window = MainWindow(sim=True)
     window.show()
@@ -2412,7 +2420,9 @@ def test_edit_on_finish_opens_the_roll_form_and_what_is_saved_there_shows_on_fin
         window._refresh_strip()
         window.rail.buttons["finish"].click()
         assert page.metadata_values["camera"].text() == "—" and page.metadata_note.text() == "Written into every TIFF and JPEG of the roll."
-        assert page.path_label.toolTip() == str(rolls / "R")
+        assert page.path_label.toolTip() == str(rolls / "R") and page.folder_button.isEnabled()
+        page.folder_button.click()
+        assert opened == [rolls / "R"]
         page.edit_button.click()
         wait(app, lambda: form.edits["camera"].hasFocus(), 10)  # the box it is in has the focus for it
         assert window._step == "roll" and window.roll_page.isVisible()

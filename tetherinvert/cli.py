@@ -173,6 +173,7 @@ def build_parser() -> argparse.ArgumentParser:
     prints.add_argument("--jpeg", action=argparse.BooleanOptionalAction, help="also write every print as an sRGB JPEG into prints-jpeg/ (default off; kept for the roll)")
     prints.add_argument("--jpeg-quality", type=jpeg_quality, metavar="1-100", help="the JPEGs' quality (default 90; kept for the roll)")
     prints.add_argument("--jpeg-edge", type=jpeg_edge, metavar="px", help="the JPEGs' long side at most, in px; 0: full size (the default; kept for the roll)")
+    prints.add_argument("--jpeg-strip", action=argparse.BooleanOptionalAction, help="write the JPEGs without any metadata, to share them anonymously; the colour profile stays (default off; kept for the roll)")
 
     about = commands.add_parser("metadata", help="show or set a roll's or a frame's metadata; setting it rewrites the metadata in the files")
     about.add_argument("roll", type=Path)
@@ -343,7 +344,7 @@ def run(args: argparse.Namespace) -> int:
         roll = Roll.open(args.roll)
         if args.match is not None:
             roll.set_settings(matched=args.match)
-        given = {key: value for key, value in (("on", args.jpeg), ("quality", args.jpeg_quality), ("edge", args.jpeg_edge)) if value is not None}
+        given = {key: value for key, value in (("on", args.jpeg), ("quality", args.jpeg_quality), ("edge", args.jpeg_edge), ("strip", args.jpeg_strip)) if value is not None}
         if given:
             roll.set_jpeg(given)
         try:

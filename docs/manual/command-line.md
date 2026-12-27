@@ -25,7 +25,7 @@ tetherinvert render ~/Scans/Roll01 --negative --crop --primaries prophoto --no-f
 
 tetherinvert develop ~/Scans/Roll01 3 converted
 tetherinvert prints ~/Scans/Roll01 --match
-tetherinvert prints ~/Scans/Roll01 --jpeg --jpeg-quality 85 --jpeg-edge 3000
+tetherinvert prints ~/Scans/Roll01 --jpeg --jpeg-quality 85 --jpeg-edge 3000 --jpeg-strip
 tetherinvert metadata ~/Scans/Roll01 camera="Nikon FM2" film="HP5 Plus" ei=800 shot_from=2026-10-03
 tetherinvert metadata ~/Scans/Roll01 --frame 7 note="Anna on the jetty" keywords_left_out=family
 tetherinvert contactsheet ~/Scans/Roll01 --sprockets

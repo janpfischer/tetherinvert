@@ -12,10 +12,11 @@ under the live view (see [Under the live view](rig.md#under-the-live-view)): cal
 they are. If the live view is too dark or too bright to focus by, change **Shutter** there; it does not
 change what is calibrated.
 
-Focus on the grain. Double-click the live view where the film is sharpest to magnify there; **Esc**
-shows the whole frame again. The focus readout above the live view (*Focus … of best*) is the sharpness
+Focus on the grain. Double-click the live view where the film is sharpest to magnify there; the arrow
+keys move around, and a double-click (or **Esc**) shows the whole frame again. The focus readout above the live view (*Focus … of best*) is the sharpness
 as a share of the best seen so far: turn through best focus and back until it reads 100 %. It starts
-over each time you magnify.
+over each time you magnify or move the magnified part, after a moment in which it reads *Focus —*
+(the camera takes that long to show the new part).
 
 ## 2. Open the wizard
 

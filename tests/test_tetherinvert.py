@@ -166,6 +166,7 @@ class FakeGphoto:
         }
         self.reads_before_settled = 0
         self.readonly: set[str] = set()  # settings the body will not change (yet)
+        self.texts: set[str] = set()  # settings that are text, not a choice: a status such as the battery
         self.after_first_shot: dict[str, list[str]] = {}  # choices a body lists only once it has shot
         self.events = self.deleted = self.unsafe_reads = self.shots = 0
         self.set_size = 1  # the camera menu's Pixel Shift: shots per release
@@ -180,7 +181,7 @@ class FakeWidget:
         self.gp, self.name, self.pending = gp, name, None
 
     def get_type(self):
-        return self.gp.GP_WIDGET_RADIO
+        return self.gp.GP_WIDGET_TEXT if self.name in self.gp.texts else self.gp.GP_WIDGET_RADIO
 
     def count_choices(self):
         return len(self.gp.options[self.name])
@@ -189,7 +190,7 @@ class FakeWidget:
         return self.gp.options[self.name][index]
 
     def get_value(self):
-        if not self.gp.options[self.name]:
+        if self.name not in self.gp.texts and not self.gp.options[self.name]:
             self.gp.unsafe_reads += 1  # the real library would crash here
         if self.gp.reads_before_settled > 0:
             self.gp.reads_before_settled -= 1
@@ -285,40 +286,44 @@ def test_camera_settings_and_capture(tmp_path):
     assert camera.preview() == b"\xff\xd8jpeg"
 
 
-def test_opening_the_camera_asks_for_raw_only_and_its_largest_live_view_and_says_so():
+def test_opening_the_camera_leaves_its_image_quality_and_picks_its_largest_live_view():
+    """A Nikon Z f's "NEF+Fine" is its NEF alone, and its "NEF (Raw)" a JPEG: the names say nothing."""
     gp = FakeGphoto()
     gp.values |= {"imagequality": "NEF+Fine", "liveviewsize": "VGA"}
     gp.options |= {"imagequality": ["JPEG Fine", "NEF (Raw)", "NEF+Fine"], "liveviewsize": ["QVGA", "VGA", "XGA"]}
     camera = GphotoCamera(gp)
     camera.open()
-    assert gp.values["imagequality"] == "NEF (Raw)" and gp.values["liveviewsize"] == "XGA"
-    assert camera.notes == ["Image quality set to NEF (Raw), RAW only (it was NEF+Fine).", "Live view set to XGA, 1024 pixels wide."]
-    assert gp.shots == 0  # every setting could be set: no shot
-
-    gp = FakeGphoto()
-    gp.values["imagequality"], gp.options["imagequality"] = "RAW", ["RAW", "RAW+JPEG", "JPEG"]  # a Sony already on RAW
-    camera = GphotoCamera(gp)
-    camera.open()
-    assert camera.notes == ["Image quality: RAW, RAW only."]
+    assert gp.values["imagequality"] == "NEF+Fine" and gp.values["liveviewsize"] == "XGA"
+    assert camera.notes == ["Image quality: NEF+Fine.", "Live view set to XGA, 1024 pixels wide."]
+    assert gp.shots == 0
 
 
-def test_a_body_that_lists_its_shutter_speeds_only_after_a_shot_gets_one_thrown_away():
+def test_a_body_that_lists_its_shutter_speeds_only_after_a_shot_gets_one_thrown_away_when_needed(monkeypatch):
     """A Nikon Z f offers only the speed it is on, read-only, until its first shot."""
+    import tetherinvert.camera as module
+
+    monkeypatch.setattr(module, "UNLOCK_WAIT_S", 0.3)
     gp = FakeGphoto()
     gp.values["shutterspeed"], gp.options["shutterspeed"], gp.readonly = "1/125", ["1/125"], {"shutterspeed"}
     gp.after_first_shot = {"shutterspeed": ["1/250", "1/125", "1/30"]}
     camera = GphotoCamera(gp)
     camera.open()
-    assert gp.shots == 1 and gp.deleted == 1  # the shot taken off the body
+    assert gp.shots == 0 and camera.fixed("shutter") and not camera.unlock()  # no shot when it opens, nor without a profile
+    camera.first_shot = ("shutter",)  # as its test found
+    assert camera.unlock() and gp.shots == 1 and gp.deleted == 1  # the shot taken off the body
     assert not camera.fixed("shutter") and camera.set("shutter", "1/30")
-    assert camera.notes == ["The camera listed its settings only after a first shot: one test shot was taken and deleted."]
 
-    gp = FakeGphoto()  # the shutter dial on a marked speed: the shot changes nothing
-    gp.values["shutterspeed"], gp.options["shutterspeed"] = "1/125", ["1/125"]
+    gp = FakeGphoto()  # read-only and listing every speed: a Sony A6700 outside M
+    gp.values["shutterspeed"], gp.readonly = "1/60", {"shutterspeed"}
+    assert GphotoCamera(gp).fixed("shutter")
+
+
+def test_the_cameras_battery_is_read_in_percent():
+    gp = FakeGphoto()
     camera = GphotoCamera(gp)
-    camera.open()
-    assert gp.shots == 1 and camera.fixed("shutter") and "Still fixed on the camera: shutter." in camera.notes[0]
-    assert "1/3 STEP" in camera.notes[0]
+    assert camera.battery() is None  # a body that does not say
+    gp.values["batterylevel"], gp.texts = "60%", {"batterylevel"}  # as a Nikon Z f and a Sony A6700 say it
+    assert camera.battery() == 60 and gp.unsafe_reads == 0
 
 
 def test_the_cameras_auto_iso_switch_is_read_and_set(monkeypatch):
@@ -376,6 +381,106 @@ def test_a_nikon_and_a_sony_magnify_their_live_view_where_asked_and_every_shot_l
     assert gp.values["focusmagnifier"] == "Off" and camera.magnified is None
 
     assert GphotoCamera(FakeGphoto()).magnifications() == []  # a body without: nothing offered
+
+
+class FakeZf(FakeCamera):
+    """A Nikon Z f as it behaved over the cable: its image-quality names are not what it sends, its
+    shutter can be set only after the first shot of a connection, and with Auto ISO on it shoots at
+    an ISO of its own (100 here) while reporting the one it was set to."""
+
+    SENDS = {"JPEG Fine": ["jpg"], "NEF (Raw)": ["jpg"], "NEF+Fine": ["nef"], "Unknown value 0008": ["jpg", "nef"]}
+
+    def init(self):
+        gp = self.gp
+        gp.values["shutterspeed"], gp.options["shutterspeed"], gp.readonly = "0.0080s", ["0.0080s"], {"shutterspeed"}
+        gp.after_first_shot = {"shutterspeed": ["0.0080s", "0.0333s", "0.0769s"]}
+
+    def get_summary(self):
+        return "Manufacturer: Nikon Corporation\nModel: Z f\nDevice Version: V01.10\n"
+
+    def capture(self, kind):
+        super().capture(kind)
+        names = [f"capt{self.gp.shots:04d}{index}.{suffix}" for index, suffix in enumerate(self.SENDS[self.gp.values["imagequality"]])]
+        self.gp.queued = names[1:]
+        return type("Taken", (), {"folder": "/", "name": names[0]})()
+
+    def file_get(self, _folder, name, _kind):
+        if name.endswith(".jpg"):
+            return FakeFile(JPEG)
+        iso = 100 if self.gp.values["autoiso"] == "On" else int(self.gp.values["iso"])
+        return FakeFile(tiff_with_iso("<", [(0x8827, 3, iso)]) + bytes(200_000))
+
+
+def zf_gphoto() -> FakeGphoto:
+    gp = FakeGphoto()
+    gp.values |= {"iso": "100", "imagequality": "NEF (Raw)", "autoiso": "On", "expprogram": "M"}
+    gp.options |= {"iso": ["100", "200", "400", "800"], "imagequality": list(FakeZf.SENDS), "autoiso": ["On", "Off"], "expprogram": ["M", "P", "A", "S"]}
+    gp.Camera = lambda: FakeZf(gp)
+    return gp
+
+
+def test_a_camera_test_finds_what_a_nikon_z_f_does_and_its_profile_is_applied_on_the_next_connection(tmp_path, monkeypatch):
+    import tetherinvert.camera as module
+    from tetherinvert.profiles import ProfileStore, test_camera
+    from tetherinvert.session import UNTESTED, open_camera
+
+    monkeypatch.setattr(module, "WRITE_SETTLE_S", 0.3)
+    monkeypatch.setenv("TETHERINVERT_HOME", str(tmp_path))
+    gp = zf_gphoto()
+    monkeypatch.setattr(module, "GphotoCamera", lambda: GphotoCamera(gp))
+    camera = open_camera()
+    assert UNTESTED in camera.notes and gp.shots == 0 and gp.values["imagequality"] == "NEF (Raw)"  # untested: nothing changed, no shot
+
+    said = []
+    profile = test_camera(camera, said.append)
+    assert profile.model == "Z f" and profile.firmware == "V01.10"
+    assert profile.raw_only == ("imagequality", "NEF+Fine")  # not the one named like it
+    assert profile.first_shot == ("shutter",) and profile.settable == ("shutter", "iso")  # this lens: no aperture
+    assert profile.iso_kept is True and profile.auto_iso == "autoiso" and gp.values["autoiso"] == "On"  # put back
+    assert gp.values["iso"] == "100" and gp.deleted == gp.shots + len([n for n in said if "0008" in n])  # every file off the body
+    assert any("Set only after a first shot: shutter" in line for line in said)
+    ProfileStore().save(profile)
+    assert ProfileStore().get("Z f") == profile and dict(profile.lines())["RAW only"].startswith("NEF+Fine")
+
+    # The next connection: the profile applied, no shot until a calibration or session needs it.
+    gp.values["imagequality"], shots = "NEF (Raw)", gp.shots
+    camera = open_camera()
+    assert gp.values["imagequality"] == "NEF+Fine" and gp.shots == shots
+    assert camera.notes[-1] == "Image quality set to NEF+Fine, RAW only as tested (it was NEF (Raw))."
+    assert camera.needs_first_shot() == ["shutter"] and camera.auto_iso_switch == "autoiso"
+    assert camera.unlock() and gp.shots == shots + 1 and camera.needs_first_shot() == [] and camera.set("shutter", "0.0333s")
+    assert not camera.unlock()  # once per connection
+
+    gp.values["iso"] = "100"  # a firmware update: tested again, the log suggests
+    FakeZf.get_summary = lambda self: "Model: Z f\nDevice Version: V02.00\n"
+    try:
+        assert "test it again" in open_camera().notes[-1]
+    finally:
+        del FakeZf.get_summary
+
+
+def test_a_camera_test_of_a_body_that_needs_nothing(tmp_path, monkeypatch):
+    """A Sony: RAW as it is, everything set from the start, its ISO kept."""
+    import tetherinvert.camera as module
+    from tetherinvert.profiles import test_camera
+
+    monkeypatch.setattr(module, "WRITE_SETTLE_S", 0.3)
+    gp = zf_gphoto()
+    gp.values |= {"imagequality": "NEF+Fine", "autoiso": "Off"}
+    gp.Camera = lambda: Sony(gp)
+
+    class Sony(FakeZf):
+        def init(self):
+            pass
+
+    profile = test_camera(GphotoCamera(gp), lambda line: None)
+    assert profile.raw_only == ("imagequality", "NEF+Fine") and profile.first_shot == () and profile.iso_kept is True and profile.auto_iso is None
+    assert gp.shots == 3  # the first shot, and one at each of two ISOs
+
+    gp.values["expprogram"] = "A"  # what a body lets be set depends on its mode: refused, and the mode left alone
+    with pytest.raises(CameraError, match="The camera is in A: put it in M, then test it again"):
+        test_camera(GphotoCamera(gp), lambda line: None)
+    assert gp.shots == 3 and gp.values["expprogram"] == "A"
 
 
 def test_the_simulator_shows_real_pictures_in_turn(tmp_path, monkeypatch):
@@ -638,6 +743,17 @@ def test_manual_iso_switches_auto_iso_off_and_back_on_only_when_it_was_on():
     assert body.writes == []
     with ManualIso(object()):  # a camera without the switch
         pass
+
+
+def test_a_camera_not_in_m_is_refused_before_a_calibration_or_a_frame_shoots(tmp_path):
+    scanner = rig()
+    preset = scanner.calibrate("film", BASE)
+    scanner.camera.exposure_mode = "A"
+    for job in (lambda: scanner.calibrate("film", BASE), lambda: scanner.scan(Roll.open(tmp_path / "R"), preset)):
+        with pytest.raises(ScanError, match="The camera is in A: put it in M, then try again"):
+            job()
+    scanner.camera.exposure_mode = None  # a body that does not say: not held up
+    scanner.scan(Roll.open(tmp_path / "R"), preset)
 
 
 def test_shutter_labels():

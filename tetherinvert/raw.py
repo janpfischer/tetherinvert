@@ -55,13 +55,17 @@ EXIF_IFD = 0x8769
 def raw_iso(path: Path | str) -> Optional[int]:
     """The ISO a RAW says it was shot at, from its EXIF. Read for TIFF containers (NEF, ARW, CR2,
     DNG and most others); None for any other file, or when it does not say."""
-    import struct
-
     try:
         with open(path, "rb") as handle:
-            head = handle.read(1 << 20)  # the EXIF block sits near the start
+            return iso_in(handle.read(1 << 20))  # the EXIF block sits near the start
     except OSError:
         return None
+
+
+def iso_in(head: bytes) -> Optional[int]:
+    """`raw_iso` of a file's first bytes, as they came from the camera."""
+    import struct
+
     if sniff(head[:16]) != "TIFF":
         return None
     order = "<" if head[:2] == b"II" else ">"

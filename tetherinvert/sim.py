@@ -258,6 +258,8 @@ class SimCamera:
         self.last_name = "capt_SIM00001.DNG"
         self.notes: list[str] = []  # what opening it changed (GphotoCamera): a simulator has nothing to change
         self.magnified: Optional[Magnification] = None
+        self.charge: Optional[int] = 80  # the battery in %, as a body reports it
+        self.exposure_mode = "M"  # as the body names it; the operator turns it
         self._zoom_point = (0.5, 0.5)
 
     def open(self) -> None:
@@ -265,6 +267,13 @@ class SimCamera:
 
     def fixed(self, key: str) -> bool:
         return False
+
+    def battery(self) -> Optional[int]:
+        return self.charge
+
+    def mode(self) -> Optional[str]:
+        return self.exposure_mode
+
 
     def magnifications(self) -> list[Magnification]:
         """100 % shows 640 sensor pixels across, as many as the live view has; 200 % half that."""

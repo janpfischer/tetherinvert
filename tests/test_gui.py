@@ -2159,7 +2159,7 @@ def test_the_help_menu_opens_the_manual_shows_the_shortcuts_runs_the_doctor_and_
     window.show()
     try:
         actions = {action.text(): action for action in window.help_menu.actions() if action.text()}
-        assert list(actions) == ["TetherInvert Manual", "Keyboard Shortcuts", "Run Doctor…", "About TetherInvert"]
+        assert list(actions) == ["TetherInvert Manual", "Keyboard Shortcuts", "Run Doctor…", "Show Log Folder", "About TetherInvert"]
         actions["TetherInvert Manual"].trigger()
         assert opened == [about.MANUAL_URL]
         actions["Keyboard Shortcuts"].trigger()
@@ -2742,7 +2742,17 @@ def test_the_camera_is_set_and_magnified_from_under_the_live_view(tmp_path, monk
         wait(app, lambda: window.view.image is not None and "iso" in window._camera)
         window.rail.buttons["scan"].click()  # the live view
         camera = window._hardware._camera
-        assert row.isVisible() and row.text() == "ISO 100 · Aperture f/8 · Shutter 1/4 s" and all(box.isEnabled() for box in row.boxes.values())
+        assert row.isVisible() and row.text() == "ISO 100 · Aperture f/8 · Shutter 1/4 s" and row.battery.text() == "Battery 80 %"
+        assert all(box.isEnabled() for box in row.boxes.values())
+        camera.charge = 15  # running down: the log says so once, and the figure is in the warning colour
+        wait(app, lambda: row.battery.text() == "Battery 15 %", 10)
+        assert row.battery.property("tone") == "warning" and "battery is at 15 %" in window.log_bar.text()
+        assert row.mode.text() == "Mode M" and row.mode.property("tone") == ""
+        camera.exposure_mode = "A"  # turned on the camera: said in the warning colour
+        wait(app, lambda: row.mode.text() == "Mode A", 10)
+        assert row.mode.property("tone") == "warning"
+        camera.exposure_mode = "M"
+        wait(app, lambda: row.mode.text() == "Mode M", 10)
 
         # A pick shows at once, marked, until the camera has taken it.
         box = row.boxes["iso"]
@@ -2776,6 +2786,60 @@ def test_the_camera_is_set_and_magnified_from_under_the_live_view(tmp_path, monk
         QTest.keyClick(window, Qt.Key.Key_Escape)
         wait(app, lambda: not window.view.magnified)
         assert camera.magnified is None and row.zoom.currentText() == "Whole frame"
+
+        # Magnified, the arrow keys and the arrows at the edges move it half its width; a double click ends it.
+        QTest.mouseDClick(window.view, Qt.MouseButton.LeftButton, pos=QPoint(int(area.x() + 0.5 * area.width()), int(area.y() + 0.5 * area.height())))
+        wait(app, lambda: window.view.magnified)
+        span = camera.magnified.span
+        QTest.keyClick(window.view, Qt.Key.Key_Right)
+        assert window.view.focus == 0 and window.view._best_focus == 0  # another part of the film: the focus reading starts over
+        wait(app, lambda: camera._zoom_point[0] == pytest.approx(0.5 + span / 2, abs=0.002))
+        right = window.view._arrows()[(0, 1)].center().toPoint()  # the arrow at the bottom
+        QTest.mouseClick(window.view, Qt.MouseButton.LeftButton, pos=right)
+        wait(app, lambda: camera._zoom_point[1] == pytest.approx(0.5 + span / 2, abs=0.002))
+        QTest.mouseDClick(window.view, Qt.MouseButton.LeftButton, pos=QPoint(int(area.x() + 0.3 * area.width()), int(area.y() + 0.3 * area.height())))
+        wait(app, lambda: not window.view.magnified)
+        assert camera.magnified is None
+    finally:
+        window.close()
+        app.processEvents()
+
+
+def test_the_cameras_page_and_the_log_file(tmp_path, monkeypatch):
+    monkeypatch.setenv("TETHERINVERT_HOME", str(tmp_path / "home"))
+    from tetherinvert import logfile
+    from tetherinvert.profiles import CameraProfile, ProfileStore
+    from tetherinvert.window.mainwindow import MainWindow
+
+    old = logfile.folder() / "2026-01-01.log"  # long before: deleted as the window opens
+    old.parent.mkdir(parents=True)
+    old.write_text("old\n")
+    ProfileStore().save(CameraProfile("Z f", "V3.00", "2026-12-27 20:49", ("imagequality", "NEF+Fine"), ("shutter",), ("shutter", "iso", "aperture"), True, None))
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow(sim=True)
+    monkeypatch.setattr(MainWindow, "_confirm", lambda self, title, text: True)
+    window.show()
+    page = window.cameras_page
+    listed = lambda: [page.camera_list.item(index).text() for index in range(page.camera_list.count())]  # noqa: E731
+    try:
+        assert not old.exists()
+        wait(app, lambda: window.view.image is not None and "iso" in window._camera)
+        window.rail.buttons["cameras"].click()
+        assert page.isVisible() and window.header.title.text() == "Cameras" and not window.header.picker.isVisible()
+        assert listed() == ["Z f", "Simulated Camera · connected, not tested"] and page.chosen() == "Simulated Camera"
+        assert "Not tested yet" in page.state_label.text() and page.remove_button.isHidden() and page.test_button.isEnabled()
+        page.camera_list.setCurrentRow(0)  # the Z f, tested before: what its test found
+        assert page.name_label.text() == "Z f" and "tested 2026-12-27 20:49" in page.state_label.text()
+        found = {what.text(): value.text() for what, value in page.rows}
+        assert found["RAW only"].startswith("NEF+Fine") and found["Waits for a first shot"] == "shutter" and found["Firmware"] == "V3.00"
+        page.remove_button.click()
+        assert ProfileStore().get("Z f") is None and listed() == ["Simulated Camera · connected, not tested"]
+
+        page.test_button.click()  # the simulator is no camera to test
+        wait(app, lambda: not window._camera_testing)
+        assert "Only a real camera can be tested." in window.log_bar.text()
+        written = logfile.current().read_text()
+        assert "Only a real camera can be tested." in written and " ! " in written  # a warning, marked
     finally:
         window.close()
         app.processEvents()

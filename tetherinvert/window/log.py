@@ -27,6 +27,7 @@ from PySide6.QtGui import QColor, QFont, QImage, QPainter, QTextBlockFormat, QTe
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import QApplication, QButtonGroup, QFrame, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QTextEdit, QVBoxLayout, QWidget
 
+from .. import logfile
 from . import style
 
 LINES = 1000  # kept in the log: a roll of 15 frames with its prints and sheet makes about 40 lines
@@ -348,6 +349,7 @@ class LogBar(QFrame):
 
     def add(self, text: str, kind: str = "info") -> None:
         entry = Entry(time.time(), kind, text)
+        logfile.write(text, kind, entry.when)
         self.time.setText(entry.clock())
         self.status.setText(text)
         self.status.setToolTip(text)

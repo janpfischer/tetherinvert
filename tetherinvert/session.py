@@ -51,6 +51,7 @@ from .calibrate import (
     true_seconds,
     usable_ladder,
 )
+from .camera import MANUAL
 from .flatfield import FlatField
 from .kinds import EXPOSURES, KINDS
 from .merge import merge_triplet
@@ -527,14 +528,38 @@ def open_light(rig=None, drive: bool = False):
     return Scanlight(os.environ.get("TETHERINVERT_PORT") or None)
 
 
+UNTESTED = "This camera has not been tested yet: Cameras › Test connected camera… finds out how it is set from here, once."
+
+
+def not_manual(camera) -> str:
+    """Why the camera cannot shoot for TetherInvert as its mode is, '' when it can: it is not in M
+    (or says nothing about its mode). Only the operator turns it: the camera is never put in M."""
+    mode = getattr(camera, "mode", lambda: None)()
+    if mode is None or mode.strip().lower() in MANUAL:
+        return ""
+    return f"The camera is in {mode}: put it in M, then try again."
+
+
 def open_camera(rig=None):
-    """The camera, opened, or a simulated one looking at the bench's light."""
+    """The camera, opened, or a simulated one looking at the bench's light. A model tested before
+    gets what its test found (profiles.py); its notes say so, or that it has not been tested."""
     if rig is not None:
         return rig.camera()
     from .camera import GphotoCamera
+    from .profiles import ProfileStore
 
     camera = GphotoCamera()
     camera.open()
+    profile = ProfileStore().get(camera.model)
+    if profile is None:
+        camera.notes.append(UNTESTED)
+    else:
+        camera.apply_profile(profile)
+        if camera.firmware and profile.firmware and camera.firmware != profile.firmware:
+            camera.notes.append(
+                f"The camera's firmware is {camera.firmware}, it was tested on {profile.firmware}: test it again (Cameras › Test connected camera…), "
+                "a firmware update can change how it is set."
+            )
     return camera
 
 
@@ -561,6 +586,17 @@ class Scanner:
     def __init__(self, light, camera, log: Callable[[str], None] = lambda message: None, settle_s: float = SETTLE_S) -> None:
         self.light, self.camera = light, camera
         self._log, self._settle_s = log, settle_s
+
+    def ready(self) -> None:
+        """Before a calibration or a session shoots: the camera in M (refused otherwise), and one
+        that lets settings be set only after its first shot of a connection (its profile says)
+        given that shot, thrown away."""
+        problem = not_manual(self.camera)
+        if problem:
+            raise ScanError(problem)
+        unlock = getattr(self.camera, "unlock", None)
+        if unlock is not None and unlock():
+            self._log("One shot taken and deleted: this camera lets its settings be set only after its first shot.")
 
     def unknown_settings(self) -> list[str]:
         """Of ISO and aperture, those the camera does not report, so they must be asked for."""
@@ -602,6 +638,7 @@ class Scanner:
         """
         if KINDS[kind].prompted:
             raise ScanError("this preset is calibrated colour by colour, each shot prompted: calibrate_colour, then assemble")
+        self.ready()
         stated = self._stated(by_hand)
         with tempfile.TemporaryDirectory(prefix="tetherinvert-") as scratch:
             calibrator = Calibrator(self.lamp(kind), self.camera, Path(scratch), self._settle_s, self._log, cancelled, progress)
@@ -620,6 +657,7 @@ class Scanner:
         """One colour of an own-rgb preset, the operator's light set to it alone at full (or the
         setting noted): its shutter and its film base. Each is its own job, prompted; a shot of
         another colour is refused (WrongColour). `assemble` makes the preset of the three."""
+        self.ready()
         self._stated(None)  # off Auto ISO, before the first shot
         with tempfile.TemporaryDirectory(prefix="tetherinvert-") as scratch:
             calibrator = Calibrator(self.lamp(kind), self.camera, Path(scratch), self._settle_s, self._log, cancelled, progress)
@@ -717,6 +755,7 @@ class Scanner:
         {letter: plane} and {letter: the exposure that worked}. Light, aperture and ISO stay as
         they are; for an own light only the shutter moves, down to FLAT_FASTEST_S. With
         `pixel_shift` the camera brings a set of that many shots per release; its first is used."""
+        self.ready()
         self._apply(preset)
         lamp = self.lamp(preset.kind)
         # First guess per exposure: what worked for this preset last time, else the preset's
@@ -868,6 +907,7 @@ class Scanner:
         if number < paths.FIRST:
             raise ScanError(f"there is no frame {number} on a film: it starts at 00")
         lamp = self.lamp(preset.kind)
+        self.ready()
         # The preset's exposure is forced before every frame, so a bumped dial cannot spoil a scan.
         if not self.camera.set("shutter", preset.shutter):
             raise ScanError(f"the camera did not accept shutter {shutter_name(preset.shutter)}; is it in manual mode?")

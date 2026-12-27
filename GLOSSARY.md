@@ -49,6 +49,15 @@ _Avoid_: zoom (a zoom lens changes its focal length), crop
 
 ### Camera settings
 
+**Camera test**:
+Test shots that find out what one camera model does over the cable: which image quality brings its
+RAW alone, which settings wait for its first shot, whether it shoots at the ISO it is set to.
+_Avoid_: calibration (that is a film's), doctor (that checks the installation)
+
+**Camera profile**:
+What a camera test found for a camera model, applied every time that model connects.
+_Avoid_: camera preset, camera settings
+
 **By hand**:
 A camera setting TetherInvert cannot change, so the operator sets it on the camera and keeps it:
 the f-stop of a lens without electronic contacts, an ISO fixed on the camera's dial. A preset

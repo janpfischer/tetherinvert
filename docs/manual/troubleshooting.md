@@ -16,7 +16,9 @@ Close the window first: only one program can hold the camera.
 | Message | What to do |
 |---|---|
 | *holds a JPEG / HEIF picture, not a RAW*, *could not be set to RAW only* | Set image quality to RAW only on the camera, and check that its PC Remote settings do not send the JPEG to the computer. |
-| *The camera's shutter cannot be set from here*, *Still fixed on the camera* | Put the camera in M. On a Nikon Z f, turn the shutter dial to 1/3 STEP. |
+| *The camera's shutter cannot be set from here* | Put the camera in M. On a Nikon Z f, turn the shutter dial to 1/3 STEP. A camera that lets its shutter be set only after a first shot: test it once (**Cameras › Test connected camera…**). |
+| *This camera has not been tested yet* | **Cameras › Test connected camera…**, once per camera model; see [Testing the camera](rig.md#testing-the-camera). Until then TetherInvert leaves the camera's image quality as it is. |
+| *holds a JPEG*, although the camera is set to RAW | The camera's setting names are not what it sends (a Nikon Z f's *NEF (Raw)* is a JPEG): test it (**Cameras › Test connected camera…**). |
 | *The camera shot at ISO …, not at ISO … as it was set* | The camera's Auto ISO chose its own ISO. Switch Auto ISO off in the camera's menu. |
 | *ISO is … on the camera, but … was calibrated at …* | The camera holds another ISO (on its dial, or set by hand) than the preset's. Set the camera to the preset's ISO, then start again. |
 | *looks like a RAW file, but the decoder cannot read it* | The decoder does not know this RAW type. Switch it in the camera menu, or update the decoder (`pip install -U rawpy`). |
@@ -37,7 +39,7 @@ A shot that fails during calibration is kept in `~/.tetherinvert/failed/`.
 ## Reporting a problem
 
 Open an [issue](https://github.com/janpfischer/tetherinvert/issues) with what you did, what happened,
-the window's log (**Log**, then **Copy**), the doctor's report (**Help › Run Doctor…**, then **Copy
+the window's log (**Log**, then **Copy**; or the day's file from **Help › Show Log Folder**), the doctor's report (**Help › Run Doctor…**, then **Copy
 report**, which includes the details from *About TetherInvert*), and your rig (camera, lens, light,
 operating system). For a RAW file that does not decode, attach the test shot (**Show test shot**) or
 the file from `~/.tetherinvert/failed/`.

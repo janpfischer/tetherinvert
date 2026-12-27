@@ -10,7 +10,9 @@ refuses goes back to what it is on, and the log says so. While a session runs or
 the row only shows: the preset's ISO and aperture, which every frame of the roll is shot at.
 
 Last in the row, on a camera that can magnify its live view, how much it does (camera.Magnification):
-the whole frame, or one of its steps around the point double-clicked last.
+the whole frame, or one of its steps around the point double-clicked last; the camera's exposure
+mode, in the warning colour when it is not M; and its battery, in the warning colour from LOW_BATTERY
+down.
 """
 
 from __future__ import annotations
@@ -21,7 +23,7 @@ from PySide6.QtCore import Signal
 from PySide6.QtWidgets import QComboBox, QHBoxLayout, QWidget
 
 from ..calibrate import shutter_name, shutter_seconds
-from ..camera import FIXED_ADVICE
+from ..camera import FIXED_ADVICE, MANUAL
 from . import style
 
 KEYS = ("iso", "aperture", "shutter")
@@ -32,6 +34,7 @@ TIPS = {
     "shutter": "Only how bright the live view is: calibration finds the shutter itself",
 }
 LOCKED_TIP = "Set by the preset while a session runs"
+LOW_BATTERY = 20  # %: from here a roll or a calibration may not be finished on this charge
 NOT_REPORTED = {"iso": "The camera does not report its ISO: set it on the camera", "aperture": "The lens does not report its aperture: set it on the lens"}
 
 
@@ -80,6 +83,13 @@ class CameraRow(QWidget):
         self.zoom.activated.connect(self._zoom_picked)
         row.addWidget(self.zoom_label)
         row.addWidget(self.zoom)
+        row.addSpacing(8)
+        self.mode = style.label("", wrap=False)
+        row.addWidget(self.mode)
+        row.addSpacing(8)
+        self.battery = style.label("", wrap=False)
+        self.battery.setToolTip("The camera's battery, as it reports it")
+        row.addWidget(self.battery)
         self.busy = False
         self.show_camera({})
 
@@ -128,6 +138,16 @@ class CameraRow(QWidget):
         for key in KEYS:
             self._fill(key)
         self._fill_zoom()
+        mode = camera.get("mode")
+        manual = mode is None or mode.strip().lower() in MANUAL
+        self.mode.setText(f"Mode {mode}" if mode else "")
+        self.mode.setVisible(bool(mode))
+        self.mode.setToolTip("TetherInvert shoots in M" if manual else f"The camera is in {mode}: put it in M to calibrate or scan")
+        style.set_tone(self.mode, "" if manual else "warning")
+        charge = camera.get("battery")
+        self.battery.setText("" if charge is None else f"Battery {charge} %")
+        self.battery.setVisible(charge is not None)
+        style.set_tone(self.battery, "warning" if charge is not None and charge <= LOW_BATTERY else "")
 
     def _fill_zoom(self) -> None:
         steps = self.steps()

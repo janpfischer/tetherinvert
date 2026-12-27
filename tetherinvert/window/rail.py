@@ -3,8 +3,8 @@
 At the top the steps of every roll, Roll, Scan, Develop and Finish, with counts (frames scanned,
 frames to print). They are modes, not a wizard: any of them can be opened at any time, as a frame
 can be developed during a session. At the foot what is needed now and then, from every step:
-Presets (once per film stock), and Lightroom and the devices, which open as popovers, each with a
-dot that says whether it is there.
+Presets (once per film stock) and Cameras (once per camera model), and Lightroom and the devices,
+which open as popovers, each with a dot that says whether it is there.
 """
 
 from __future__ import annotations
@@ -19,14 +19,19 @@ from . import style
 WIDTH = 76  # px
 MARGIN = 8  # px between a popover and the window's edge
 STEPS = ("roll", "scan", "develop", "finish")  # the steps of a roll, top down
-FOOT = ("presets", "lightroom", "devices")  # at the rail's foot; presets is a page, the other two open popovers
-LABELS = {"roll": "Roll", "scan": "Scan", "develop": "Develop", "finish": "Finish", "presets": "Presets", "lightroom": "Lightroom", "devices": "Devices"}
+FOOT = ("presets", "cameras", "lightroom", "devices")  # at the rail's foot; the first two are pages, the others open popovers
+PAGES = ("presets", "cameras")
+LABELS = {
+    "roll": "Roll", "scan": "Scan", "develop": "Develop", "finish": "Finish", "presets": "Presets", "cameras": "Cameras", "lightroom": "Lightroom",
+    "devices": "Devices",
+}  # fmt: skip
 TIPS = {
     "roll": "The roll: its name and folder, its preset and metadata; start or continue its session",
     "scan": "The live view and the session: scan frame after frame (Esc, Home)",
     "develop": "A frame as its print will be: its base and corrections",
     "finish": "The roll's prints, contact sheet and files",
     "presets": "Film presets: one per film stock, calibrated once on its film base",
+    "cameras": "The cameras tested: how each is set from here; test the one connected",
     "lightroom": "Lightroom Classic: the roll's folders it watches",
     "devices": "The camera and the light",
 }
@@ -40,6 +45,7 @@ ICONS = {
     ),
     "finish": '<path d="M6 8V3h8v5M6 15H3.5V8h13v7H14"/><rect x="6" y="12" width="8" height="5"/>',
     "presets": '<rect x="4" y="5" width="9" height="12" rx="2"/><path d="M13 8h3v6h-3M6.5 3h4v2"/>',
+    "cameras": '<rect x="2" y="6" width="12" height="9" rx="1.8"/><path d="M5.5 6l1-2h3l1 2"/><circle cx="8" cy="10.5" r="2"/><path d="M13.5 15l2 2 3-4"/>',
     "lightroom": '<path d="M16 8a6 6 0 0 0-11-2M4 12a6 6 0 0 0 11 2"/><path d="M5 3v3h3M15 17v-3h-3"/>',
     "devices": '<rect x="2.5" y="6" width="15" height="10" rx="2"/><path d="M7 6l1.2-2h3.6L13 6"/><circle cx="10" cy="11" r="2.6"/>',
 }
@@ -166,7 +172,7 @@ class Rail(QFrame):
             if name == FOOT[0]:
                 column.addStretch(1)
             button = self.buttons[name] = RailButton(name)
-            if name in STEPS or name == "presets":
+            if name in STEPS or name in PAGES:
                 button.setCheckable(True)
                 button.clicked.connect(lambda _checked=False, n=name: self.step.emit(n))
             else:

@@ -28,6 +28,7 @@ window's behaviour for it; each declares the state it keeps in its `_init_…`:
     devices.py         the camera and the light (a popover)
     lightroompanel.py  Lightroom Classic watching the roll (a popover)
     log.py             the status bar and the log's panel over the page
+    cameras.py         the Cameras page: the cameras tested, their profiles, testing the one connected
     helpmenu.py        the Help menu, and the doctor's report
 
 style.py has the look: colour tokens for light and dark, and the stylesheet made from them;
@@ -46,6 +47,7 @@ from PySide6.QtCore import QMetaObject, QSettings, QSize, Qt, QThread, Signal
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import QApplication, QHBoxLayout, QMainWindow, QMessageBox, QStackedWidget, QVBoxLayout, QWidget
 
+from .. import logfile
 from ..session import Preset, Roll
 from ..workers import LIGHT_OFF, Hardware, Renderer
 from . import style
@@ -53,6 +55,7 @@ from .develop import DevelopColumn, DevelopPart, FramePage, NoFramePage
 from .devices import DevicesPanel, DevicesPart
 from .finish import FinishPage, FinishPart
 from .frames import LIVE_AWAY_MS, LIVE_MS, FramesPart
+from .cameras import CamerasPage, CamerasPart
 from .helpmenu import HelpPart
 from .lightroompanel import LightroomPanel, LightroomPart
 from .log import LogBar, LogPart
@@ -90,7 +93,9 @@ def debuggable() -> None:
         sys.modules["debugpy"].debug_this_thread()
 
 
-class MainWindow(RollPart, ScanPart, FramesPart, DevelopPart, FinishPart, PresetsPart, DevicesPart, LightroomPart, LogPart, HelpPart, QMainWindow):
+class MainWindow(
+    RollPart, ScanPart, FramesPart, DevelopPart, FinishPart, PresetsPart, CamerasPart, DevicesPart, LightroomPart, LogPart, HelpPart, QMainWindow
+):
     """The parts come before QMainWindow, so their eventFilter is the one Qt calls."""
 
     ask_framing = Signal(object)
@@ -115,6 +120,7 @@ class MainWindow(RollPart, ScanPart, FramesPart, DevelopPart, FinishPart, Preset
     ask_retag = Signal(str, object)
     ask_contact = Signal(str)
     ask_doctor = Signal()
+    ask_test_camera = Signal()
 
     def __init__(self, sim: bool = False) -> None:
         super().__init__()
@@ -127,10 +133,11 @@ class MainWindow(RollPart, ScanPart, FramesPart, DevelopPart, FinishPart, Preset
         self._step = "roll"  # the step shown (rail.STEPS, or presets)
         parts = (
             self._init_roll, self._init_scan, self._init_frames, self._init_develop, self._init_finish, self._init_presets, self._init_devices,
-            self._init_lightroom, self._init_help,
+            self._init_lightroom, self._init_cameras, self._init_help,
         )  # fmt: skip
         for part in parts:
             part()
+        logfile.prune()  # the files older than a month
         self._build()
         self._restore()
 
@@ -160,6 +167,8 @@ class MainWindow(RollPart, ScanPart, FramesPart, DevelopPart, FinishPart, Preset
         self._hardware.failed.connect(self._on_hardware_failed)
         self._hardware.doctor_line.connect(self._on_doctor_line)
         self._hardware.doctor_done.connect(self._on_doctor_done)
+        self._hardware.camera_tested.connect(self._on_camera_tested)
+        self.ask_test_camera.connect(self._hardware.test_camera)
         self._renderer.done.connect(self._on_written)  # every job of it that ends well has written files
         self._renderer.failed.connect(self._on_failed)
         self._renderer.finished.connect(self._on_render_finished)  # a method, so it runs on the window's thread
@@ -178,6 +187,7 @@ class MainWindow(RollPart, ScanPart, FramesPart, DevelopPart, FinishPart, Preset
         self.ask_magnify.connect(self._hardware.magnify)
         self.live_page.camera_row.zoom_asked.connect(self._magnify)
         self.view.magnify_at.connect(self._magnify_at)
+        self.view.pan.connect(self._pan)
         self.ask_calibrate.connect(self._hardware.calibrate)
         self.ask_calibrate_colour.connect(self._hardware.calibrate_colour)
         self.ask_shoot.connect(self._hardware.shoot)
@@ -221,7 +231,7 @@ class MainWindow(RollPart, ScanPart, FramesPart, DevelopPart, FinishPart, Preset
         style.apply(QApplication.instance())
         self.view, self.frame_view, self.strip = LiveView(), FrameView(), Strip()
         self.rail, self.header = Rail(), RollHeader()
-        self.roll_page, self.finish_page, self.presets_page = RollPage(), FinishPage(), PresetsPage()
+        self.roll_page, self.finish_page, self.presets_page, self.cameras_page = RollPage(), FinishPage(), PresetsPage(), CamerasPage()
         self.live_page, self.frame_page, self.no_frame = LivePage(self.view), FramePage(self.frame_view), NoFramePage()
         self.scan_page, self.develop_column, self.wizard_column = ScanColumn(), DevelopColumn(), WizardColumn()
         self.devices_panel, self.lightroom_panel, self.log_bar = DevicesPanel(), LightroomPanel(), LogBar()
@@ -268,7 +278,7 @@ class MainWindow(RollPart, ScanPart, FramesPart, DevelopPart, FinishPart, Preset
         row.addWidget(self.picture, 1)
         row.addWidget(self.side)
         self.body = QStackedWidget()
-        for page in (self.roll_page, self.workspace, self.finish_page, self.presets_page):
+        for page in (self.roll_page, self.workspace, self.finish_page, self.presets_page, self.cameras_page):
             self.body.addWidget(page)
         right = QVBoxLayout()
         right.setContentsMargins(0, 0, 0, 0)
@@ -292,6 +302,7 @@ class MainWindow(RollPart, ScanPart, FramesPart, DevelopPart, FinishPart, Preset
         """What each widget does when used. A checkable button's `clicked` goes to a lambda that takes
         `checked`: connected straight to a signal's emit, PySide picks clicked() without it."""
         self.rail.step.connect(self._go)
+        self._connect_cameras()
         self.rail.foot.connect(self._open_popover)
         roll = self.roll_page
         for edit in (roll.folder_edit, roll.roll_edit):
@@ -444,7 +455,7 @@ class MainWindow(RollPart, ScanPart, FramesPart, DevelopPart, FinishPart, Preset
             self._cancel_countdown()
         self._step = step
         wizard = step == "presets" and self._calibrating()
-        pages = {"roll": self.roll_page, "finish": self.finish_page, "presets": self.presets_page}
+        pages = {"roll": self.roll_page, "finish": self.finish_page, "presets": self.presets_page, "cameras": self.cameras_page}
         self.strip.setVisible(not wizard)  # the live view takes its height
         self.body.setCurrentWidget(self.workspace if wizard or step not in pages else pages[step])
         if step == "develop":
@@ -455,6 +466,8 @@ class MainWindow(RollPart, ScanPart, FramesPart, DevelopPart, FinishPart, Preset
             self.side.setCurrentWidget(self._sides[step])
         self.rail.set_current(step)
         self._set_header_title(step)
+        if step == "cameras":
+            self.cameras_page.show_cameras(self._connected_model())
         self._update_devices()  # needed here or not
         self._ask_sheet()  # the contact sheet's pages, made while Finish is shown
         # The live view is polled fast only where it is shown: the camera has other work while a frame is looked at.
@@ -498,6 +511,7 @@ class MainWindow(RollPart, ScanPart, FramesPart, DevelopPart, FinishPart, Preset
         self._update_develop_column()  # which the corrections also update as they are made
         self._update_devices()
         self._update_help(now)
+        self._update_cameras_page(now)
         self._update_rail()
 
     def _update_framing(self, now: Now) -> None:

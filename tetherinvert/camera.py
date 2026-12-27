@@ -15,8 +15,11 @@ The guards below exist because of how libgphoto2 behaves, not out of caution:
 * With Pixel Shift on in the camera's menu one release brings a set: the first shot as the
   capture's file, the others as files added while the sensor moves. Every shot is taken off the
   camera, wanted or not, so its memory never fills.
-* Some bodies list their shutter speeds only after their first shot (a Nikon Z f offers just the
-  speed it is on, read-only, until then). Opening such a body takes one shot and throws it away.
+* Some bodies let a setting be changed only after their first shot of a connection (a Nikon Z f
+  offers just the shutter speed it is on, read-only, until then). Which ones, and which image
+  quality really brings the RAW alone, a camera test finds out (profiles.py); the profile it saves
+  is applied when the camera opens (`apply_profile`), and `unlock` takes that first shot when a
+  calibration or session needs it.
 * Magnifying the live view is a different setting per vendor (MAGNIFIERS). Every shot leaves it
   first: a body may refuse to shoot magnified, and a frame is never meant to be a close-up.
 """
@@ -33,7 +36,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-from .raw import sniff
+from .raw import iso_in, sniff
 
 # Vendors name the aperture differently; ISO and shutter are the same everywhere.
 PROPERTIES = {"iso": ("iso",), "shutter": ("shutterspeed",), "aperture": ("f-number", "aperture")}
@@ -45,10 +48,18 @@ RAW_SUFFIXES = {
 FILE_FORMATS = ("imagequality", "imageformat")
 RAW_NAMES = re.compile(r"raw|nef|arw|\bcr[23]\b|raf|orf|rw2|dng|pef|srw|3fr|iiq|x3f", re.IGNORECASE)
 NOT_RAW = re.compile(r"jpe?g|heif|hif|tiff|fine|normal|basic|\+", re.IGNORECASE)  # a RAW with a picture beside it
-# Auto ISO as a switch beside the ISO (Nikon). Other bodies offer Auto as one of the ISO values,
-# which a calibration replaces by the lowest fixed ISO (session.Scanner._stated).
-AUTO_ISO = ("autoiso",)
+# Auto ISO as a switch beside the ISO (Nikon), by the names libgphoto2 gives it; which of them
+# really keeps the ISO a camera is set to, its test finds out. Other bodies offer Auto as one of
+# the ISO values, which a calibration replaces by the lowest fixed ISO (session.Scanner._stated).
+AUTO_ISO = ("autoiso", "isoauto")
+UNLOCK_WAIT_S = 3.0  # after a first shot, the longest a body takes to list its settings
+TEST_SHOT_TRIES = 6  # a second apart: a body just connected may refuse to shoot for a few seconds
+# The exposure mode, by the names libgphoto2 gives it: Nikon and Sony "expprogram" (M), Canon
+# "autoexposuremode" or its dial's (Manual). Read only: TetherInvert never turns a camera's mode.
+EXPOSURE_MODES = ("expprogram", "autoexposuremode", "autoexposuremodedial")
+MANUAL = ("m", "manual")
 LIVE_VIEW_SIZE = "liveviewsize"
+BATTERY = "batterylevel"  # PTP's own battery level, as libgphoto2 names it for every vendor: "60%"
 LIVE_VIEW_WIDTHS = {"QVGA": 320, "VGA": 640, "SVGA": 800, "XGA": 1024, "HD": 1280, "FHD": 1920}
 # How each vendor magnifies the live view: the setting, and how a step and its point are written.
 # Nikon: the zoom area's width in sensor pixels ("0" off), placed by the AF point in sensor pixels
@@ -74,7 +85,24 @@ def wrong_set(got: int, shots: int) -> str:
     return f"{sent}. Set Pixel Shift in the camera's menu to {shots} shots."
 
 
-FIXED_ADVICE = "Put the camera in M; on a body with a shutter dial (Nikon Z f), turn it to 1/3 STEP."
+FIXED_ADVICE = (
+    "Put the camera in M; on a body with a shutter dial (Nikon Z f), turn it to 1/3 STEP. A camera that lets it be "
+    "set only after a first shot: test it once (Cameras › Test connected camera…)."
+)
+
+
+@dataclass(frozen=True)
+class TestShot:
+    """A file a test shot brought: the camera's name for it, what it is (raw.sniff), and the ISO it
+    says it was taken at (RAW files only)."""
+
+    name: str
+    sniffed: str
+    iso: Optional[int]
+
+    @property
+    def raw(self) -> bool:
+        return self.sniffed == "TIFF"  # ARW, NEF, CR2, DNG: TIFF containers
 
 
 @dataclass(frozen=True)
@@ -166,7 +194,10 @@ class GphotoCamera:
         self._names: dict[str, Optional[str]] = {}
         self._can_preview = True
         self.model = ""
+        self.firmware = ""
         self.last_name = ""  # the camera's own name for the last still
+        self.first_shot: tuple[str, ...] = ()  # settings this body changes only after its first shot (its profile)
+        self.auto_iso_switch: Optional[str] = None  # the Auto ISO switch its test found working; None: the first there is
         self.notes: list[str] = []  # what opening the camera changed or found, for the log
         self.refused: set[str] = set()  # settings the body would not change although it offered the value
         self.magnified: Optional[Magnification] = None  # the live view's magnification now; None: the whole frame
@@ -196,12 +227,11 @@ class GphotoCamera:
             self._camera = camera
             self._names = {}
             self.notes, self.refused, self.magnified = [], set(), None
-            self.model = self._read_model()
+            self.model, self.firmware = self._read_summary()
             self._can_preview = self._read_preview_ability()
             self._prefer_memory_capture()
             self._prefer_raw_only()
             self._prefer_large_live_view()
-            self._unlock()
 
     def close(self) -> None:
         with self._lock:
@@ -217,14 +247,25 @@ class GphotoCamera:
             self.open()
         return self._camera
 
-    def _read_model(self) -> str:
+    def _read_summary(self) -> tuple[str, str]:
+        """The body's model and firmware version, as its summary gives them."""
+        model, firmware = "camera", ""
         try:
             for line in str(self._camera.get_summary()).splitlines():
-                if line.lower().startswith("model"):
-                    return line.split(":", 1)[-1].strip()
+                name, _, value = line.partition(":")
+                if name.strip().lower() == "model":
+                    model = value.strip()
+                elif name.strip().lower() in ("version", "device version"):  # a Nikon Z f: "  Version: V3.00"
+                    firmware = value.strip()
         except Exception:
             pass
-        return "camera"
+        return model, firmware
+
+    def reconnect(self) -> None:
+        """Close and open again: the body as it is at the start of a connection (before any shot)."""
+        with self._lock:
+            self.close()
+            self.open()
 
     def _read_preview_ability(self) -> bool:
         """False only when the driver entry says there is no live view. Asking such a body
@@ -260,21 +301,15 @@ class GphotoCamera:
                 return
 
     def _prefer_raw_only(self) -> None:
-        """Ask the body for its RAW alone, no JPEG or HEIF beside it, and say which it is on."""
+        """Say which image quality the body is on. Nothing is changed: the names libgphoto2 gives
+        the choices are not what every body sends (a Nikon Z f sends a JPEG for "NEF (Raw)" and
+        its NEF alone for "NEF+Fine"), so only what a shot brings shows which one is RAW only."""
         for name in FILE_FORMATS:
             try:
-                widget = self._camera.get_single_config(name)
+                current = self._value_of(self._camera.get_single_config(name))
             except self._gp.GPhoto2Error:
                 continue
-            current = self._value_of(widget) or ""
-            if RAW_NAMES.search(current) and not NOT_RAW.search(current):
-                self.notes.append(f"Image quality: {current}, RAW only.")
-                return
-            for choice in self._choices_of(widget):
-                if RAW_NAMES.search(choice) and not NOT_RAW.search(choice) and self._write(name, choice):
-                    self.notes.append(f"Image quality set to {choice}, RAW only (it was {current or 'not reported'}).")
-                    return
-            self.notes.append(f"Image quality is {current or 'not reported'} and could not be set to RAW only: set that on the camera.")
+            self.notes.append(f"Image quality: {current or 'not reported'}.")
             return
 
     def _prefer_large_live_view(self) -> None:
@@ -291,22 +326,99 @@ class GphotoCamera:
         if self._value_of(widget) != largest and self._write(LIVE_VIEW_SIZE, largest):
             self.notes.append(f"Live view set to {largest}, {widths[largest]} pixels wide.")
 
-    def _unlock(self) -> None:
-        """One shot, thrown away, when the shutter or ISO cannot be set yet: some bodies list
-        their choices only after a first shot. At most once per opening."""
-        if not any(self._fixed(key) for key in ("shutter", "iso")):
-            return
-        try:
+    def apply_profile(self, profile) -> None:
+        """What a camera test found (profiles.CameraProfile), as the body opens: the image quality
+        that brings the RAW alone, which settings wait for a first shot, the Auto ISO switch."""
+        with self._lock:
+            self.first_shot, self.auto_iso_switch = tuple(profile.first_shot), profile.auto_iso
+            if profile.raw_only:
+                self.notes = [note for note in self.notes if not note.startswith("Image quality: ")]  # said again, as tested
+                name, value = profile.raw_only
+                try:
+                    current = self._value_of(self._require().get_single_config(name))
+                except self._gp.GPhoto2Error:
+                    current = None
+                if current == value:
+                    self.notes.append(f"Image quality: {value}, RAW only as tested.")
+                elif self._write(name, value):
+                    self.notes.append(f"Image quality set to {value}, RAW only as tested (it was {current or 'not reported'}).")
+                else:
+                    self.notes.append(f"Image quality could not be set to {value}, RAW only as tested: set it on the camera.")
+
+    def needs_first_shot(self) -> list[str]:
+        """Of the settings its profile says wait for a first shot, those that still do."""
+        with self._lock:
+            return [key for key in self.first_shot if self._fixed(key)]
+
+    def unlock(self) -> bool:
+        """The first shot of a connection, thrown away, so the settings that wait for it can be set.
+        Returns whether one was taken."""
+        with self._lock:
+            if not self.needs_first_shot():
+                return False
             with tempfile.TemporaryDirectory(prefix="tetherinvert-") as scratch:
                 self.capture(Path(scratch) / "unlock", check=False)
-        except CameraError as exc:
-            self.notes.append(f"A test shot to read the camera's settings failed: {exc}")
-            return
-        fixed = [key for key in ("shutter", "iso") if self._fixed(key)]
-        self.notes.append(
-            "The camera listed its settings only after a first shot: one test shot was taken and deleted."
-            + (f" Still fixed on the camera: {' and '.join(fixed)}. {FIXED_ADVICE}" if fixed else "")
-        )
+            deadline = time.monotonic() + UNLOCK_WAIT_S  # the body lists its settings a moment later
+            while self.needs_first_shot() and time.monotonic() < deadline:
+                time.sleep(0.2)
+            return True
+
+    # ----- what a camera test needs (profiles.py) -----
+
+    def file_format(self) -> Optional[tuple[str, str, list[str]]]:
+        """The setting that chooses the file a shot brings: (its name, its value, its choices)."""
+        with self._lock:
+            for name in FILE_FORMATS:
+                try:
+                    widget = self._require().get_single_config(name)
+                except self._gp.GPhoto2Error:
+                    continue
+                return name, self._value_of(widget) or "", self._choices_of(widget)
+        return None
+
+    def put(self, name: str, value: str) -> bool:
+        """Write any setting by its libgphoto2 name, waiting for the body to report it."""
+        with self._lock:
+            return self._write(name, value)
+
+    def read(self, name: str) -> Optional[str]:
+        with self._lock:
+            try:
+                return self._value_of(self._require().get_single_config(name))
+            except self._gp.GPhoto2Error:
+                return None
+
+    def auto_iso_switches(self) -> list[str]:
+        """The Auto ISO switches this body has (AUTO_ISO)."""
+        with self._lock:
+            return [name for name in AUTO_ISO if self._has(name)]
+
+    def test_shot(self) -> list[TestShot]:
+        """One release at the settings as they are: every file it brings, what each is, the ISO a
+        RAW says. Nothing is kept, on the body or here. A release the body refuses is tried again
+        for a few seconds: an A6700 just connected refused its first once."""
+        gp = self._gp
+        with self._lock:
+            camera = self._require()
+            self._whole_frame()
+            try:
+                for attempt in range(TEST_SHOT_TRIES):
+                    try:
+                        taken = camera.capture(gp.GP_CAPTURE_IMAGE)
+                        break
+                    except gp.GPhoto2Error:
+                        if attempt == TEST_SHOT_TRIES - 1:
+                            raise
+                        time.sleep(1.0)
+                files = [(taken.folder, taken.name), *self._drain_events()]
+                found = []
+                for folder, name in files:
+                    data = self._take(camera, folder, name)
+                    sniffed = sniff(data[:16])
+                    found.append(TestShot(name, sniffed, iso_in(data[: 1 << 20]) if sniffed == "TIFF" else None))
+                return found
+            except gp.GPhoto2Error as exc:
+                raise CameraError(f"test shot failed: {exc}") from exc
 
     def keeps_card_copy(self) -> Optional[bool]:
         """True when the body also writes every still to its memory card; None when it does not say."""
@@ -342,7 +454,8 @@ class GphotoCamera:
         return widget.get_value()
 
     def _fixed(self, key: str) -> bool:
-        """The body reports `key` but cannot be set to anything else: read-only, or one choice."""
+        """The body reports `key` but cannot be set to anything else: read-only (a Sony A6700's
+        shutter outside M), or one choice (a Nikon Z f's shutter before its first shot)."""
         name = self._name(key)
         if name is None:
             return False
@@ -358,10 +471,14 @@ class GphotoCamera:
             except self._gp.GPhoto2Error:
                 return False
 
+    def _switches(self) -> tuple[str, ...]:
+        """The Auto ISO switch to use: the one the camera's test found working, else any there is."""
+        return (self.auto_iso_switch,) if self.auto_iso_switch else AUTO_ISO
+
     def auto_iso(self) -> Optional[bool]:
         """Whether the body's Auto ISO switch is on; None when it has none."""
         with self._lock:
-            for name in AUTO_ISO:
+            for name in self._switches():
                 try:
                     value = self._value_of(self._require().get_single_config(name))
                 except self._gp.GPhoto2Error:
@@ -372,7 +489,7 @@ class GphotoCamera:
     def set_auto_iso(self, on: bool) -> bool:
         """Switch Auto ISO on or off. False when the body has no such switch or would not take it."""
         with self._lock:
-            for name in AUTO_ISO:
+            for name in self._switches():
                 try:
                     offered = self._choices_of(self._require().get_single_config(name))
                 except self._gp.GPhoto2Error:
@@ -380,6 +497,27 @@ class GphotoCamera:
                 wanted = [choice for choice in offered if choice.strip().lower() in (("on", "1") if on else ("off", "0"))]
                 return bool(wanted) and self._write(name, wanted[0])
         return False
+
+    def mode(self) -> Optional[str]:
+        """The exposure mode as the body names it (M, A, Manual, …); None when it does not say."""
+        with self._lock:
+            for name in EXPOSURE_MODES:
+                try:
+                    value = self._value_of(self._require().get_single_config(name))
+                except self._gp.GPhoto2Error:
+                    continue
+                return value or None
+        return None
+
+    def battery(self) -> Optional[int]:
+        """The battery's charge in %, as the body reports it; None when it does not."""
+        with self._lock:
+            try:
+                value = self._value_of(self._require().get_single_config(BATTERY))
+            except self._gp.GPhoto2Error:
+                return None
+        found = re.search(r"\d+", value or "")
+        return min(int(found.group()), 100) if found else None
 
     def choices(self, key: str) -> list[str]:
         """What the body offers for 'iso', 'shutter' or 'aperture'; empty when it offers nothing."""

@@ -10,7 +10,7 @@ from importlib import metadata
 from pathlib import Path
 from typing import Callable
 
-from . import __version__
+from . import __version__, logfile
 from .calibrate import shutter_name
 from .paths import home
 from .raw import decoder_version, explain, sniff
@@ -26,6 +26,7 @@ def versions() -> list[str]:
         lines.append(f"camera library: libgphoto2 {gphoto2.gp_library_version(gphoto2.GP_VERSION_SHORT)[0]}, python-gphoto2 {gphoto2.__version__}")
     except Exception as exc:
         lines.append(f"camera library: not usable ({exc})")
+    lines.append(f"log: {logfile.current()} (one file a day, kept {logfile.KEEP_DAYS} days)")
     for name in ("numpy", "tifffile", "opencv-python-headless", "pyserial", "PySide6"):
         try:
             lines.append(f"{name} {metadata.version(name)}")

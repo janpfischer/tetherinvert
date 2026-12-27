@@ -14,7 +14,7 @@ from PySide6.QtGui import QAction, QDesktopServices, QFont, QKeySequence
 from PySide6.QtSvgWidgets import QSvgWidget
 from PySide6.QtWidgets import QApplication, QDialog, QHBoxLayout, QMessageBox, QPlainTextEdit, QPushButton, QVBoxLayout
 
-from .. import __version__, about, keyboard
+from .. import __version__, about, keyboard, logfile
 from ..paths import home
 from . import style
 
@@ -90,11 +90,18 @@ class HelpPart:
         self.doctor_action = menu.addAction("Run Doctor…")
         self.doctor_action.setToolTip("What is installed and connected, and whether a test shot from this camera decodes")
         self.doctor_action.triggered.connect(lambda _checked=False: self._run_doctor())
+        log_folder = menu.addAction("Show Log Folder")
+        log_folder.setToolTip(f"The log, one file a day, kept {logfile.KEEP_DAYS} days: to look back, or to attach to an issue")
+        log_folder.triggered.connect(lambda _checked=False: self._show_log_folder())
         menu.addSeparator()
         info = menu.addAction("About TetherInvert")
         info.setMenuRole(QAction.MenuRole.AboutRole)  # on macOS Qt moves it into the application menu, where About is
         info.triggered.connect(lambda _checked=False: self._show_about())
         self.help_menu = menu
+
+    def _show_log_folder(self) -> None:
+        logfile.folder().mkdir(parents=True, exist_ok=True)
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(logfile.folder())))
 
     def _open_url(self, url: str) -> None:
         """A web page in the default browser: the manual."""

@@ -24,7 +24,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import metadata, paths
+from . import logfile, metadata, paths
 from .calibrate import CalibrationError, Roi, WrongColour, shutter_name
 from .invert import BASES
 from .kinds import EXPOSURES, KINDS
@@ -227,12 +227,21 @@ def main(argv: list[str] | None = None) -> int:
     before = os.environ.get("TETHERINVERT_NO_LIGHT")
     if args.no_light:
         os.environ["TETHERINVERT_NO_LIGHT"] = "1"  # read by session.no_light(), in this process and the window's threads
+    printing = sys.stdout
+    if args.command != "gui":  # the window writes the log file itself
+        logfile.prune()
+        logfile.write(f"tetherinvert {' '.join(argv if argv is not None else sys.argv[1:])}")
+        sys.stdout = logfile.Tee(printing)
     try:
         return run(args)
     except (CalibrationError, ScanError, KeyError, RuntimeError, ValueError) as exc:
-        print(f"error: {exc.args[0] if isinstance(exc, KeyError) else exc}", file=sys.stderr)
+        problem = f"error: {exc.args[0] if isinstance(exc, KeyError) else exc}"
+        print(problem, file=sys.stderr)
+        if args.command != "gui":
+            logfile.write(problem, "warning")
         return 1
     finally:  # as it was: the tests run many commands in one process
+        sys.stdout = printing
         if before is None:
             os.environ.pop("TETHERINVERT_NO_LIGHT", None)
         else:

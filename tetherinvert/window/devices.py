@@ -13,6 +13,7 @@ from typing import Optional
 from PySide6.QtWidgets import QFormLayout, QVBoxLayout, QWidget
 
 from ..kinds import KINDS
+from .controls import LOW_BATTERY
 from ..session import NO_LIGHT_LABEL
 from ..workers import NOT_CONNECTED
 from . import style
@@ -44,7 +45,8 @@ class DevicesPart:
     """A part of MainWindow (mainwindow.py): it works with the window's widgets and the other parts' state."""
 
     def _init_devices(self) -> None:
-        self._camera: dict = {}  # what the camera reports for iso, shutter, aperture
+        self._camera: dict = {}  # what the camera reports: iso, shutter, aperture, their choices, magnification, battery
+        self._battery_warned = False  # the log said the battery is low, and it has not been charged since
         self._camera_connected = False
         self._light_text = NOT_CONNECTED  # what the hardware thread says of the light
         self._light_missing = True  # the light's label says not connected
@@ -104,8 +106,14 @@ class DevicesPart:
 
     def _on_exposure(self, values: dict) -> None:
         known = self._calibrating() and bool(self._camera)
+        new_camera = values.get("model") != self._camera.get("model")  # the Cameras page follows it
         self._camera = values
         self.live_page.camera_row.show_camera(values)
+        charge = values.get("battery")
+        low = charge is not None and charge <= LOW_BATTERY
+        if low and not self._battery_warned:  # once on the way down, not every 3 s
+            self._say(f"The camera's battery is at {charge} %: charge it or change it before a long calibration or roll.", "warning")
+        self._battery_warned = low
         self.view.set_magnified(values.get("magnified") is not None)
-        if self._calibrating() and not known:
+        if (self._calibrating() and not known) or new_camera:
             self._update_buttons()  # W2 now knows what the camera reports

@@ -660,5 +660,5 @@ class RollPart:
 
     def _set_header_title(self, step: str) -> None:
         """The step's title; the roll picker on the roll's steps only."""
-        self.header.picker.setVisible(step != "presets")
+        self.header.picker.setVisible(step not in ("presets", "cameras"))
         self.header.title.setText("Film presets" if step == "presets" else LABELS[step])

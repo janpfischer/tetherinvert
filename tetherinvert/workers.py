@@ -85,6 +85,7 @@ class Hardware(QObject):
     colour_shot = Signal(str, object, str)  # a colour of an own-rgb calibration: (letter, its ColourShot as a dict, "") or (letter, None, why not)
     doctor_line = Signal(str)  # a line of the doctor's report (diagnose.py), as it is found
     doctor_done = Signal(bool)  # the report is complete: whether the test shot decodes
+    camera_tested = Signal(str, str)  # Cameras › Test connected camera… is over: (the model tested, "") or ("", why not)
 
     def __init__(self, sim: bool) -> None:
         super().__init__()
@@ -219,6 +220,9 @@ class Hardware(QObject):
             report["fixed"] = {key: getattr(camera, "fixed", lambda key: False)(key) for key in keys}
             report["magnifications"] = getattr(camera, "magnifications", lambda: [])()
             report["magnified"] = getattr(camera, "magnified", None)
+            report["battery"] = getattr(camera, "battery", lambda: None)()
+            report["model"] = getattr(camera, "model", "")
+            report["mode"] = getattr(camera, "mode", lambda: None)()
             self.exposure.emit(report)
         except Exception:
             pass
@@ -243,6 +247,13 @@ class Hardware(QObject):
         took = False
         if self._camera is not None:
             try:
+                if key in getattr(self._camera, "first_shot", ()) and self._camera.fixed(key):  # its first shot frees it
+                    self.busy.emit(True)
+                    try:
+                        if self._camera.unlock():
+                            self.message.emit("One shot taken and deleted: this camera lets its settings be set only after its first shot.")
+                    finally:
+                        self.busy.emit(False)
                 took = self._camera.set(key, value)
             except Exception as exc:
                 self.failed.emit(str(exc))
@@ -472,6 +483,40 @@ class Hardware(QObject):
                 self._report_exposure()
             self.busy.emit(False)
             self.doctor_done.emit(decodes)
+
+    @Slot()
+    def test_camera(self) -> None:
+        """Cameras › Test connected camera…: the connected camera tested (profiles.py), its profile saved and
+        applied to it at once. Ends with `camera_tested`."""
+        from .profiles import ProfileStore, test_camera
+
+        self._connect()
+        if self._camera is None or not hasattr(self._camera, "test_shot"):
+            problem = MISSING["camera"] if self._camera is None else "Only a real camera can be tested."
+            self.failed.emit(problem)
+            self.camera_tested.emit("", problem)
+            return
+        self.busy.emit(True)
+        held, self._held = self._held, None  # the test switches Auto ISO itself, and puts it back
+        try:
+            profile = test_camera(self._camera, self.message.emit)
+            ProfileStore().save(profile)
+            self._camera.notes = []
+            self._camera.apply_profile(profile)
+            for note in self._camera.notes:
+                self.message.emit(note)
+            self.camera_tested.emit(profile.model, "")
+        except Exception as exc:
+            self.failed.emit(f"The camera test failed: {exc}")
+            self.camera_tested.emit("", str(exc))
+            self._drop_silent_devices()
+        finally:
+            self._held = held
+            self.hold(self._holding)
+            self.set_framing(self._framing)
+            if self._camera is not None:
+                self._report_exposure()
+            self.busy.emit(False)
 
     def _job(self, work, kind: Optional[str] = None) -> Optional[str]:
         """Runs a job on a Scanner made from what is connected. A Scanlight kind needs both devices,

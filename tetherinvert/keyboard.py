@@ -51,7 +51,8 @@ NOTES = [
     "Tab: on the live view, hold it to see the last frame scanned; on a frame, back to the live view.   C: hold to see the frame without its corrections.",
     "⌘C copies the frame's base and corrections, ⌘V pastes them on another frame, ⇧⌘V only the base and the black, grey and white handles.",
     "esc (or Home) goes back to the live view.   Space scans the next frame in a session.   Hold a correction key to run its value up.",
-    "On the live view, double-click to magnify there; + and − (= and - on this keyboard) change how much, esc shows the whole frame.",
+    "On the live view, double-click to magnify there, and again for the whole frame (or esc); + and − (= and - here) change how much.",
+    "Magnified, the arrow keys move the magnified part (held, they keep moving it), as do the arrows at the live view's edges.",
 ]
 
 

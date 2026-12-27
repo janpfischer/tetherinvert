@@ -24,7 +24,7 @@ from .. import development, invert, orient, paths
 from ..camera import nearest_to_full_size
 from ..session import JPEG_DEFAULTS, SHEET_DEFAULTS, Roll, delete_frame, frame_files, has_raws
 from .develop import BASE_LABELS
-from .viewer import KEYS, LIVE, THUMB_EDGE, Request, saturation_key, summary
+from .viewer import FOCUS_SETTLE_S, KEYS, LIVE, THUMB_EDGE, Request, saturation_key, summary
 
 LIVE_MS, LIVE_AWAY_MS = 60, 500  # live view polling: while it is shown, and while a photo is
 INSET_S = 30  # seconds the last scan stays in the live view's corner
@@ -211,14 +211,30 @@ class FramesPart:
             self._set_step("scan")
 
     def _magnify_at(self, x: float, y: float) -> None:
-        """A double click on the live view: magnified there, at the step it is at, else the one
-        nearest 100 %. Magnified, the click is a point of the close-up: the view moves there."""
+        """A double click on the live view: magnified there at the step nearest 100 %; magnified, the
+        whole frame again."""
         steps, now = self.live_page.camera_row.steps(), self._camera.get("magnified")
         if not steps or self._busy:
             return
-        point = now.around(self._zoom_point, (x, y)) if now is not None else (x, y)
-        self._zoom_point = (min(max(point[0], 0.0), 1.0), min(max(point[1], 0.0), 1.0))
-        self._magnify(now or nearest_to_full_size(steps))
+        if now is not None:
+            self._magnify(None)
+            return
+        self._zoom_point = (min(max(x, 0.0), 1.0), min(max(y, 0.0), 1.0))
+        self._magnify(nearest_to_full_size(steps))
+
+    def _pan(self, across: int, down: int) -> None:
+        """An arrow beside the magnified live view, or an arrow key: the magnified part moved half its
+        width that way, as the picture is seen (turned and mirrored, the camera's frame is not)."""
+        now = self._camera.get("magnified")
+        if now is None or self._busy:
+            return
+        step = (now.span or 0.25) / 2
+        origin = orient.point_back(0.5, 0.5, self._orientation)
+        moved = orient.point_back(0.5 + across * step, 0.5 + down * step, self._orientation)
+        x, y = self._zoom_point[0] + moved[0] - origin[0], self._zoom_point[1] + moved[1] - origin[1]
+        self._zoom_point = (min(max(x, 0.0), 1.0), min(max(y, 0.0), 1.0))
+        self._magnify(now)
+        self.view.reset_focus(FOCUS_SETTLE_S)  # another part of the film: its own best
 
     def _magnify(self, step) -> None:
         """The live view at `step` (camera.Magnification) around the point double-clicked last; None:
@@ -416,6 +432,10 @@ class FramesPart:
             # + and −: how much the live view is magnified. = is + unshifted on an English keyboard.
             if kind == QEvent.Type.KeyPress and key in (Qt.Key.Key_Plus, Qt.Key.Key_Equal, Qt.Key.Key_Minus) and self.view.isVisible():
                 self._step_magnification(-1 if key == Qt.Key.Key_Minus else 1)
+                return True
+            arrows = {Qt.Key.Key_Left: (-1, 0), Qt.Key.Key_Right: (1, 0), Qt.Key.Key_Up: (0, -1), Qt.Key.Key_Down: (0, 1)}
+            if kind == QEvent.Type.KeyPress and key in arrows and self.view.isVisible() and self._camera.get("magnified"):
+                self._pan(*arrows[key])  # held, it repeats: the part keeps moving
                 return True
             return super().eventFilter(watched, event)
         if kind == QEvent.Type.KeyPress and event.modifiers() & Qt.KeyboardModifier.ControlModifier and key in (Qt.Key.Key_C, Qt.Key.Key_V):  # ⌘ on a Mac

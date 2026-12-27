@@ -61,8 +61,9 @@ class DevicesPart:
             self.view.no_camera()
             self.strip.set_icon(LIVE, None)
             self.live_page.focus_label.setText("Focus —")
-            self.scan_page.exposure_label.setText("—")
             self._camera = {}
+            self.live_page.camera_row.show_camera({})
+            self.view.set_magnified(False)
         self._show_light()
         if self._calibrating():
             self._update_buttons()  # W2 waits for the camera
@@ -104,7 +105,7 @@ class DevicesPart:
     def _on_exposure(self, values: dict) -> None:
         known = self._calibrating() and bool(self._camera)
         self._camera = values
-        aperture = values.get("aperture") or "aperture on the lens"
-        self.scan_page.exposure_label.setText(f"ISO {values.get('iso') or '?'} · {values.get('shutter') or '?'} s · {aperture}")
+        self.live_page.camera_row.show_camera(values)
+        self.view.set_magnified(values.get("magnified") is not None)
         if self._calibrating() and not known:
             self._update_buttons()  # W2 now knows what the camera reports

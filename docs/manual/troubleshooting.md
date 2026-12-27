@@ -1,7 +1,8 @@
 # When something fails
 
-Start with **Help › Run Doctor…** in the window. It shows what is installed and connected, takes one
-test shot without changing any camera setting, and says whether that file decodes. The shot is kept
+Start with **Help › Run Doctor…** in the window. It shows what is installed and connected, what
+connecting changed on the camera (RAW only, the live view's size), takes one test shot, and says
+whether that file decodes. The shot is kept
 in `~/.tetherinvert/doctor/` (**Show test shot** opens it).
 
 Without the window, the same report comes from the [command line](command-line.md):
@@ -14,7 +15,10 @@ Close the window first: only one program can hold the camera.
 
 | Message | What to do |
 |---|---|
-| *holds a JPEG / HEIF picture, not a RAW* | Set image quality to RAW only, and check that the camera's PC Remote settings do not send the JPEG to the computer. |
+| *holds a JPEG / HEIF picture, not a RAW*, *could not be set to RAW only* | Set image quality to RAW only on the camera, and check that its PC Remote settings do not send the JPEG to the computer. |
+| *The camera's shutter cannot be set from here*, *Still fixed on the camera* | Put the camera in M. On a Nikon Z f, turn the shutter dial to 1/3 STEP. |
+| *The camera shot at ISO …, not at ISO … as it was set* | The camera's Auto ISO chose its own ISO. Switch Auto ISO off in the camera's menu. |
+| *ISO is … on the camera, but … was calibrated at …* | The camera holds another ISO (on its dial, or set by hand) than the preset's. Set the camera to the preset's ISO, then start again. |
 | *looks like a RAW file, but the decoder cannot read it* | The decoder does not know this RAW type. Switch it in the camera menu, or update the decoder (`pip install -U rawpy`). |
 | *too small to be a RAW* | The download was cut short: cable or port. |
 | *Another program holds the camera* | Unplug and replug; quit Photos, Image Capture and sync clients. On Linux, unmount the camera in the file manager (see [Install](install.md#linux)). |

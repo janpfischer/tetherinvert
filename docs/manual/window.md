@@ -11,8 +11,9 @@ Everything happens in one window. Open it from the app, or with `tetherinvert gu
 | **3** | Live view tools | *Draw picture area*, and turning or mirroring what the camera sees. While calibrating also *Draw film base*. |
 | **4** | Live view | What the camera sees, under a dim framing light while a session runs or the calibration wizard is open; otherwise the Scanlight is off. The frame just scanned shows in its corner. |
 | **5** | Strip | *Live*, then every frame of the roll. Click a frame to develop it. |
-| **6** | The step's column | Here Scan's: the next frame's number, *Scan*, the exposure and the session. Develop has its corrections here. |
+| **6** | The step's column | Here Scan's: the next frame's number, *Scan* and the session. Develop has its corrections here. |
 | **7** | Status bar | The last thing that happened, with its time, and **Log**. |
+| **8** | Camera | ISO, aperture and shutter, set from here, and how much the live view is magnified. See [Under the live view](rig.md#under-the-live-view). |
 
 The window follows your system's appearance, light or dark:
 

@@ -17,7 +17,7 @@ from typing import Optional
 from PySide6.QtCore import QObject, QTimer, Signal, Slot
 
 from . import orient, paths
-from .calibrate import CalibrationError, Roi
+from .calibrate import CalibrationError, Roi, shutter_name
 from .camera import CARD_COPY
 from .diagnose import take_test_shot, versions
 from .flatfield import FlatFieldError
@@ -25,6 +25,7 @@ from .session import (
     MISSING,
     NEEDS_SCANLIGHT,
     NO_LIGHT_LABEL,
+    ManualIso,
     NoLight,
     Preset,
     PresetStore,
@@ -68,7 +69,8 @@ class Hardware(QObject):
     frame = Signal(bytes)
     devices = Signal(str, str)
     temperature = Signal(object)  # the Scanlight's LED temperature in °C, None when it has sent none
-    exposure = Signal(dict)  # iso, shutter, aperture as the camera reports them; None where it cannot
+    exposure = Signal(dict)  # iso, shutter, aperture as the camera reports them (None where it cannot), their choices, which are fixed, its magnifications
+    setting_done = Signal(str, str, bool)  # a setting asked from the window: (key, value, whether the camera took it)
     message = Signal(str)
     status = Signal(str)  # a passing state, shown and not logged: a pixel-shift set's shots coming in
     busy = Signal(bool)
@@ -99,6 +101,8 @@ class Hardware(QObject):
         self._framing: Optional[tuple] = LIGHT_OFF  # None: an own light's preset, nothing is sent
         self._frame_scan = None  # an own-rgb frame between its shots (session.FrameScan)
         self._flat: Optional[dict] = None  # an own-rgb flat field between its shots: folder, preset, planes, worked
+        self._holding = False  # a session runs or a preset is calibrated: the camera's Auto ISO stays off
+        self._held: Optional[ManualIso] = None  # what puts it back on: on the camera it was switched off on
         # Set by the window's Stop, straight from its thread: this thread is busy calibrating then,
         # and a queued signal would only arrive once the calibration is over.
         self.stop_calibration = threading.Event()
@@ -116,8 +120,20 @@ class Hardware(QObject):
         if self._frame_scan is not None:  # a window closed mid-frame: nothing of the frame stays in raw/
             self._frame_scan.cancel()
             self._frame_scan = None
+        self.hold(False)
         self._drop("light", say=False)
         self._drop("camera", say=False)
+
+    @Slot(bool)
+    def hold(self, on: bool) -> None:
+        """While a session runs or a preset is calibrated, the camera's Auto ISO is off (ManualIso);
+        afterwards it is put back as it was. A camera connected meanwhile is held as it arrives."""
+        self._holding = on
+        if on and self._held is None and self._camera is not None:
+            self._held = ManualIso(self._camera, self.message.emit).__enter__()
+        elif not on and self._held is not None:
+            held, self._held = self._held, None
+            held.__exit__(None, None, None)
 
     @Slot(int)
     def set_interval(self, ms: int) -> None:
@@ -139,6 +155,7 @@ class Hardware(QObject):
             self._light = None
         else:
             self._camera = None
+            self._held = None  # gone with its camera: a camera that comes back is held anew
         self._labels[which] = NOT_CONNECTED
         self._next_try[which] = time.monotonic() + 2.0
         if say:
@@ -175,6 +192,9 @@ class Hardware(QObject):
                     camera = open_camera(self._rig)
                     live = "" if getattr(camera, "has_live_view", True) else " (no live view: frame and focus on the camera)"
                     self._labels["camera"], self._camera = camera.model + live, camera
+                    for note in getattr(camera, "notes", []):  # what opening it changed: RAW only, the live view's size
+                        self.message.emit(note)
+                    self.hold(self._holding)
                     self._missed = 0
                     self._next_exposure = 0.0
                     self._card_check = time.monotonic() + 5.0  # the body reports a changed setting only after a moment
@@ -192,10 +212,48 @@ class Hardware(QObject):
 
     def _report_exposure(self) -> None:
         self._next_exposure = time.monotonic() + 3.0
+        camera, keys = self._camera, ("iso", "shutter", "aperture")
         try:
-            self.exposure.emit({key: self._camera.get(key) for key in ("iso", "shutter", "aperture")})
+            report = {key: camera.get(key) for key in keys}
+            report["choices"] = {key: getattr(camera, "choices", lambda key: [])(key) for key in keys}
+            report["fixed"] = {key: getattr(camera, "fixed", lambda key: False)(key) for key in keys}
+            report["magnifications"] = getattr(camera, "magnifications", lambda: [])()
+            report["magnified"] = getattr(camera, "magnified", None)
+            self.exposure.emit(report)
         except Exception:
             pass
+
+    @Slot(object, float, float)
+    def magnify(self, step, x: float, y: float) -> None:
+        """The live view magnified at `step` (camera.Magnification) around (x, y), fractions of the
+        camera's frame; None: the whole frame again."""
+        if self._camera is None or not hasattr(self._camera, "magnify"):
+            return
+        try:
+            if not self._camera.magnify(step, (x, y)):
+                self.message.emit("The camera did not magnify its live view.")
+        except Exception as exc:
+            self.failed.emit(str(exc))
+        self._report_exposure()
+
+    @Slot(str, str)
+    def set_setting(self, key: str, value: str) -> None:
+        """ISO, aperture or shutter, as picked under the live view. Between jobs only: a job holds
+        this thread, so a pick waits for it to end (and the window does not offer one meanwhile)."""
+        took = False
+        if self._camera is not None:
+            try:
+                took = self._camera.set(key, value)
+            except Exception as exc:
+                self.failed.emit(str(exc))
+        if self._camera is not None and not took:
+            name = {"iso": "ISO", "aperture": "aperture", "shutter": "shutter"}[key]
+            fixed = getattr(self._camera, "fixed", lambda key: False)(key)
+            shown = shutter_name(value) if key == "shutter" else value
+            self.message.emit(f"The camera did not take {name} {shown}" + (": it is fixed on the camera." if fixed else "."))
+        self.setting_done.emit(key, value, took)
+        if self._camera is not None:
+            self._report_exposure()
 
     def _check_light(self) -> None:
         """Between jobs nothing else talks to the light, so a pulled cable would go unnoticed

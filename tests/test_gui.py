@@ -93,7 +93,7 @@ def test_a_whole_session_in_the_window(tmp_path, monkeypatch):
     try:
         wait(app, lambda: window.view.image is not None and "iso" in window._camera)
         assert window.devices_panel.camera_label.text() == "Simulated Camera" and "Scanlight" in window.devices_panel.light_label.text()
-        assert "aperture on the lens" in window.scan_page.exposure_label.text()
+        assert window.live_page.camera_row.text() == "ISO 100 · Aperture by hand · Shutter 1/4 s"  # this lens reports no aperture
         assert not window.roll_page.start_button.isEnabled() and not window.lightroom_panel.lightroom_button.isEnabled()  # only a session has a roll to hand to Lightroom
         presets = window.presets_page
         assert presets.preset_list.names() == [] and presets.empty_note.isVisibleTo(presets) and presets.recalibrate_button.isHidden()
@@ -174,6 +174,7 @@ def test_a_whole_session_in_the_window(tmp_path, monkeypatch):
         assert scan.keep_flat_button.isHidden() and scan.scan_button.isHidden() and scan.counter.isHidden()  # a new roll has no flat field to keep
         assert "Take the film out of the holder" in scan.flat_text.text() and not (roll / "flatfield.npz").exists()
         assert not page.start_button.isEnabled() and not page.roll_edit.isEnabled()  # the session runs: its roll is held
+        assert not any(box.isEnabled() for box in window.live_page.camera_row.boxes.values())  # and the camera is on its preset's settings
         scan.flat_button.click()
         wait(app, lambda: not window._flat_pending() and idle())
         assert (roll / "flatfield.npz").exists() and "Flat field captured" in window.log_bar.text()
@@ -1685,7 +1686,7 @@ def test_a_lost_camera_clears_the_live_view_and_the_device_labels_and_the_rail_s
         assert window.view.image is None and window.view.waiting == "The camera is not connected."
         assert panel.camera_label.text() == NOT_CONNECTED and panel.camera_label.property("tone") == "danger" and dot() == "danger"
         assert panel.light_label.property("tone") == "ok"
-        assert window.live_page.focus_label.text() == "Focus —" and window.scan_page.exposure_label.text() == "—"
+        assert window.live_page.focus_label.text() == "Focus —" and window.live_page.camera_row.text() == "ISO — · Aperture — · Shutter —"
         window.view.grab()  # paints the message instead of the last picture
 
         wait(app, lambda: window.view.image is not None, 10)  # the simulated camera is still there: live view comes back
@@ -2724,6 +2725,57 @@ def test_the_devices_dot_is_grey_where_the_devices_are_not_needed(tmp_path, monk
         assert shown() == ("off", "Not needed here") and panel.camera_label.property("tone") == "danger"
         window.rail.buttons["scan"].click()
         assert shown() == ("danger", "Camera missing")
+    finally:
+        window.close()
+        app.processEvents()
+
+
+def test_the_camera_is_set_and_magnified_from_under_the_live_view(tmp_path, monkeypatch):
+    monkeypatch.setenv("TETHERINVERT_HOME", str(tmp_path / "home"))
+    from tetherinvert.window.mainwindow import MainWindow
+
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow(sim=True)
+    window.show()
+    row = window.live_page.camera_row
+    try:
+        wait(app, lambda: window.view.image is not None and "iso" in window._camera)
+        window.rail.buttons["scan"].click()  # the live view
+        camera = window._hardware._camera
+        assert row.isVisible() and row.text() == "ISO 100 · Aperture f/8 · Shutter 1/4 s" and all(box.isEnabled() for box in row.boxes.values())
+
+        # A pick shows at once, marked, until the camera has taken it.
+        box = row.boxes["iso"]
+        box.activated.emit(box.findData("400"))
+        assert row.setting.text() == "setting…" and box.currentText() == "400"
+        wait(app, lambda: not row.pending)
+        assert camera.get("iso") == "400" and row.setting.text() == ""
+        box = row.boxes["aperture"]
+        box.activated.emit(box.findData("f/11"))
+        wait(app, lambda: not row.pending)
+        assert camera.get("aperture") == "f/11"
+        # One the camera refuses goes back to what it is on, and the log says so. Bulb is no speed: not offered.
+        box = row.boxes["shutter"]
+        assert box.findData("Bulb") == -1 and box.findData("1/8") >= 0
+        real_set = camera.set
+        camera.set = lambda key, value: value != "1/8" and real_set(key, value)  # a body that will not take it
+        box.activated.emit(box.findData("1/8"))
+        wait(app, lambda: not row.pending)
+        assert camera.get("shutter") == "1/4" and box.currentData() == "1/4" and "did not take shutter 1/8" in window.log_bar.text()
+
+        # A double click magnifies there, at the step nearest 100 %; the rectangles are not drawn on a close-up.
+        assert [row.zoom.itemText(index) for index in range(row.zoom.count())] == ["Whole frame", "100 %", "200 %"]
+        area = window.view._area()
+        QTest.mouseDClick(window.view, Qt.MouseButton.LeftButton, pos=QPoint(int(area.x() + 0.25 * area.width()), int(area.y() + 0.5 * area.height())))
+        wait(app, lambda: window.view.magnified)
+        assert camera.magnified.label == "100 %" and camera._zoom_point == pytest.approx((0.25, 0.5), abs=0.01) and row.zoom.currentText() == "100 %"
+        QTest.keyClick(window.view, Qt.Key.Key_Plus)
+        wait(app, lambda: row.zoom.currentText() == "200 %")
+        QTest.keyClick(window.view, Qt.Key.Key_Minus)
+        wait(app, lambda: row.zoom.currentText() == "100 %")
+        QTest.keyClick(window, Qt.Key.Key_Escape)
+        wait(app, lambda: not window.view.magnified)
+        assert camera.magnified is None and row.zoom.currentText() == "Whole frame"
     finally:
         window.close()
         app.processEvents()

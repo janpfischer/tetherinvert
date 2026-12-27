@@ -46,6 +46,52 @@ def sniff(head: bytes) -> str:
     return "unknown"
 
 
+# EXIF tags that say a shot's ISO, in the order they are asked: ISOSpeedRatings, then ISOSpeed and
+# RecommendedExposureIndex, which bodies use when the first is too small (65535 means "see there").
+ISO_TAGS = (0x8827, 0x8833, 0x8832)
+EXIF_IFD = 0x8769
+
+
+def raw_iso(path: Path | str) -> Optional[int]:
+    """The ISO a RAW says it was shot at, from its EXIF. Read for TIFF containers (NEF, ARW, CR2,
+    DNG and most others); None for any other file, or when it does not say."""
+    import struct
+
+    try:
+        with open(path, "rb") as handle:
+            head = handle.read(1 << 20)  # the EXIF block sits near the start
+    except OSError:
+        return None
+    if sniff(head[:16]) != "TIFF":
+        return None
+    order = "<" if head[:2] == b"II" else ">"
+
+    def tags(offset: int) -> dict[int, tuple[int, int]]:
+        """An IFD's entries: tag -> (type, the offset of its value field)."""
+        count = struct.unpack_from(order + "H", head, offset)[0]
+        found = {}
+        for index in range(count):
+            entry = offset + 2 + 12 * index
+            tag, kind = struct.unpack_from(order + "HH", head, entry)
+            found[tag] = (kind, entry + 8)
+        return found
+
+    try:
+        exif = tags(struct.unpack_from(order + "I", head, 4)[0]).get(EXIF_IFD)
+        if exif is None:
+            return None
+        entries = tags(struct.unpack_from(order + "I", head, exif[1])[0])
+        for tag in ISO_TAGS:
+            if tag in entries:
+                kind, at = entries[tag]
+                value = struct.unpack_from(order + ("H" if kind == 3 else "I"), head, at)[0]
+                if value and not (kind == 3 and value == 65535):
+                    return int(value)
+    except struct.error:
+        return None
+    return None
+
+
 def decoder_version() -> str:
     import rawpy
 

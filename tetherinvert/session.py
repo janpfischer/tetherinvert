@@ -35,7 +35,22 @@ import numpy as np
 import tifffile
 
 from . import development, invert, jpegio, metadata, orient, paths, pixelshift, preview
-from .calibrate import THIRDS, TARGET, TOLERANCE, Calibration, Calibrator, Roi, Step, WrongColour, channels, true_seconds, usable_ladder
+from .calibrate import (
+    AUTO_ISO_ADVICE,
+    THIRDS,
+    TARGET,
+    TOLERANCE,
+    Calibration,
+    Calibrator,
+    Roi,
+    Step,
+    WrongColour,
+    channels,
+    iso_problem,
+    shutter_name,
+    true_seconds,
+    usable_ladder,
+)
 from .flatfield import FlatField
 from .kinds import EXPOSURES, KINDS
 from .merge import merge_triplet
@@ -115,7 +130,7 @@ class Preset:
             light, by_hand = kind.leds(self.levels) + (" (the light's default)" if kind.from_light else ""), False
         else:  # the operator's to set, like the f-stop
             light, by_hand = self.light_note or "not recorded", True
-        shutter = " · ".join(f"{letter} {self.shutters[letter]}" for letter in kind.exposures) if self.shutters else self.shutter
+        shutter = " · ".join(f"{letter} {shutter_name(self.shutters[letter])}" for letter in kind.exposures) if self.shutters else shutter_name(self.shutter)
         return [
             ("ISO", self.iso or "not recorded", "iso" in self.by_hand or not self.iso),
             ("Shutter", f"{shutter} s", False),
@@ -551,6 +566,12 @@ class Scanner:
         """Of ISO and aperture, those the camera does not report, so they must be asked for."""
         return [key for key in ("iso", "aperture") if not self.camera.get(key)]
 
+    def by_hand_settings(self) -> list[str]:
+        """Of ISO and aperture, those TetherInvert cannot set, so the operator must: the ones the
+        camera does not report, and the ones it reports but will not change (an ISO on its dial)."""
+        fixed = getattr(self.camera, "fixed", lambda key: False)
+        return [key for key in ("iso", "aperture") if not self.camera.get(key) or fixed(key)]
+
     def lamp(self, kind: str):
         """What a job of this kind drives: the Scanlight, or for an own light nothing at all, even
         with a Scanlight connected (not even the framing light). A Scanlight kind without one is
@@ -642,7 +663,7 @@ class Scanner:
             shutter=shutter,
             iso=self.camera.get("iso") or stated.get("iso", ""),
             aperture=self.camera.get("aperture") or stated.get("aperture", ""),
-            by_hand=tuple(self.unknown_settings()) + (("light",) if own else ()),
+            by_hand=tuple(self.by_hand_settings()) + (("light",) if own else ()),
             base=base,
             camera=getattr(self.camera, "model", ""),
             created=time.strftime("%Y-%m-%d %H:%M"),
@@ -652,10 +673,16 @@ class Scanner:
         )
 
     def _apply(self, preset: Preset) -> None:
-        """Put the camera on the preset's ISO and aperture, where it can be set from here."""
+        """Put the camera on the preset's ISO and aperture where it can be set from here. Refused
+        (ScanError) when the camera reports another one it cannot be moved from: set by hand, or
+        held by its dial. One it does not report is the operator's to keep, as the session says."""
         for key, value in (("iso", preset.iso), ("aperture", preset.aperture)):
-            if value and key not in preset.by_hand and not self.camera.set(key, value):
-                self._log(f"warning: could not set {key} to {value}; using the camera's current value")
+            if not value or (key not in preset.by_hand and self.camera.set(key, value)):
+                continue
+            now = self.camera.get(key)
+            if now and _setting(key, now) != _setting(key, value):
+                name = "ISO" if key == "iso" else "The f-stop"
+                raise ScanError(f"{name} is {now} on the camera, but {preset.name} was calibrated at {value}: set the camera to {value}.")
 
     def capture_flatfield(
         self, roll: Roll, preset: Preset, cancelled: Callable[[], bool] = lambda: False, prompt: Optional[Callable[[str, str], None]] = None
@@ -843,7 +870,7 @@ class Scanner:
         lamp = self.lamp(preset.kind)
         # The preset's exposure is forced before every frame, so a bumped dial cannot spoil a scan.
         if not self.camera.set("shutter", preset.shutter):
-            raise ScanError(f"the camera did not accept shutter {preset.shutter}; is it in manual mode?")
+            raise ScanError(f"the camera did not accept shutter {shutter_name(preset.shutter)}; is it in manual mode?")
         self._apply(preset)
         labels = self.camera.choices("shutter")
         levels, base = self.session_exposure(roll, preset, labels)  # the preset's, never the light's default as it is now
@@ -851,12 +878,45 @@ class Scanner:
             self._log(f"light at {KINDS[preset.kind].leds(levels)}: lowered from the preset so the brightest part of the frame stays under the ceiling")
         shutters = self.session_shutters(roll, preset, labels)  # the same rungs session_exposure scaled the film base by
         if shutters != {letter: preset.shutter_for(letter) for letter in shutters}:
-            now = " · ".join(f"{letter} {shutter}" for letter, shutter in shutters.items())
+            now = " · ".join(f"{letter} {shutter_name(shutter)}" for letter, shutter in shutters.items())
             self._log(f"shutter at {now} s: shortened from the preset so the brightest part of the frame stays under the ceiling")
             fastest = usable_ladder(labels)[0] if usable_ladder(labels) else None
             if fastest in shutters.values():  # no rung short enough: the scan may clip, and the clipping check will say so
-                self._log(f"even at {fastest} s the brightest part of the frame may clip: close the aperture or dim the light")
+                self._log(f"even at {shutter_name(fastest)} s the brightest part of the frame may clip: close the aperture or dim the light")
         return FrameScan(self, lamp, roll, preset, number, retake, orientation, levels, base, shutters)
+
+
+def _setting(key: str, value: str) -> str:
+    """An ISO or f-stop as compared: 'ISO 100' and '100' alike, 'f/8.0' and '8' alike."""
+    return re.sub(r"[^0-9]", "", value) if key == "iso" else tidy_aperture(value)
+
+
+class ManualIso:
+    """Auto ISO off while TetherInvert shoots (a calibration, a session), and put back as it was
+    afterwards: with it on, some bodies shoot at an ISO of their own while still reporting the one
+    they were set to. A context manager; a camera lost meanwhile is simply let go, and keeps it off."""
+
+    def __init__(self, camera, log: Callable[[str], None] = lambda message: None) -> None:
+        self._camera, self._log = camera, log
+        self._was = False
+
+    def __enter__(self) -> "ManualIso":
+        self._was = bool(getattr(self._camera, "auto_iso", lambda: None)())
+        if self._was:
+            if self._camera.set_auto_iso(False):
+                self._log("Auto ISO switched off while TetherInvert shoots; it is switched back on afterwards.")
+            else:
+                self._log(f"warning: the camera's Auto ISO is on and could not be switched off. {AUTO_ISO_ADVICE}")
+        return self
+
+    def __exit__(self, *_exc) -> None:
+        if self._was:
+            self._was = False
+            try:
+                if self._camera.set_auto_iso(True):
+                    self._log("Auto ISO switched back on.")
+            except Exception:  # the camera went away meanwhile: it keeps Auto ISO off
+                pass
 
 
 def colour_check(path: Path, sensor: int, area: Roi) -> None:
@@ -910,7 +970,7 @@ class FrameScan:
         letter, camera = self.next_letter, self._scanner.camera
         shutter = self._shutters[letter]
         if camera.get("shutter") != shutter and not camera.set("shutter", shutter):
-            raise ScanError(f"the camera did not accept shutter {shutter}; is it in manual mode?")
+            raise ScanError(f"the camera did not accept shutter {shutter_name(shutter)}; is it in manual mode?")
         self._lamp.set(*EXPOSURES[letter].light(self._levels))
         time.sleep(self._scanner._settle_s)
         stem = self._staging / f"{paths.stem(self.roll.name, self.number)}_{letter}"
@@ -927,10 +987,15 @@ class FrameScan:
         return path
 
     def _check_shot(self, path: Path, letter: Optional[str]) -> None:
-        """Refuse a shot the camera misfired, or, prompted, one not of `letter`'s colour (WrongColour)."""
+        """Refuse a shot the camera misfired, the frame's first one at an ISO the camera chose
+        itself, or, prompted, one not of `letter`'s colour (WrongColour)."""
         size = path.stat().st_size
         if size < MIN_RAW_BYTES:
             raise ScanError(f"{path.name} is only {size} bytes; the camera misfired")
+        if letter is not None and not self._staged:
+            problem = iso_problem(path, self._scanner.camera.get("iso") or self.preset.iso)
+            if problem:
+                raise ScanError(f"{problem} {AUTO_ISO_ADVICE}")
         if self.prompted and letter is not None:
             colour_check(path, EXPOSURES[letter].sensors[0], self._area())
 

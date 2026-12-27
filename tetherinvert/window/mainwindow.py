@@ -21,7 +21,7 @@ window's behaviour for it; each declares the state it keeps in its `_init_…`:
     roll.py            the Roll page: the roll, its preset, metadata, the folder's rolls, the session
                        and how its flat field is settled; the roll picker over every step
     scan.py            the live view; the Scan column: the flat field's step, Scan, the frame counter, the session
-    frames.py          the strip, the live view or a frame shown, the keys
+    frames.py          the strip, the live view or a frame shown and magnified, the keys
     develop.py         the Develop page: a frame's base and corrections, its metadata
     finish.py          the Finish page: the prints, the contact sheet, the roll's metadata, rendering again, deleting RAW files
     presets.py         the Presets page: film presets by light, the one chosen; the calibration wizard
@@ -30,7 +30,8 @@ window's behaviour for it; each declares the state it keeps in its `_init_…`:
     log.py             the status bar and the log's panel over the page
     helpmenu.py        the Help menu, and the doctor's report
 
-style.py has the look: colour tokens for light and dark, and the stylesheet made from them.
+style.py has the look: colour tokens for light and dark, and the stylesheet made from them;
+controls.py the camera's settings under the live view, and its magnification.
 """
 
 from __future__ import annotations
@@ -93,6 +94,9 @@ class MainWindow(RollPart, ScanPart, FramesPart, DevelopPart, FinishPart, Preset
     """The parts come before QMainWindow, so their eventFilter is the one Qt calls."""
 
     ask_framing = Signal(object)
+    ask_hold = Signal(bool)  # a session runs or a preset is calibrated: the camera's Auto ISO off
+    ask_setting = Signal(str, str)  # ISO, aperture or shutter, picked under the live view or put on a preset's
+    ask_magnify = Signal(object, float, float)  # the live view magnified (camera.Magnification, or None) around a point
     ask_calibrate = Signal(str, str, object, object, object)
     ask_calibrate_colour = Signal(object, str, str)  # own-rgb: roi, kind, the colour the operator has set the light to
     ask_shoot = Signal()  # the prompted shot of an own-rgb flat field or frame
@@ -119,6 +123,7 @@ class MainWindow(RollPart, ScanPart, FramesPart, DevelopPart, FinishPart, Preset
         self._busy = False  # the hardware thread is at a job
         self._pending = 0  # jobs of the render thread not finished yet
         self._framing: Optional[tuple] = LIGHT_OFF  # the framing light last asked of the hardware thread
+        self._holding = False  # whether the hardware thread was last asked to hold the camera's Auto ISO off
         self._step = "roll"  # the step shown (rail.STEPS, or presets)
         parts = (
             self._init_roll, self._init_scan, self._init_frames, self._init_develop, self._init_finish, self._init_presets, self._init_devices,
@@ -166,6 +171,13 @@ class MainWindow(RollPart, ScanPart, FramesPart, DevelopPart, FinishPart, Preset
         self._previewer.full.connect(self._on_full)
         self._previewer.sheet.connect(self._on_sheet)
         self.ask_framing.connect(self._hardware.set_framing)
+        self.ask_hold.connect(self._hardware.hold)
+        self.ask_setting.connect(self._hardware.set_setting)
+        self._hardware.setting_done.connect(self.live_page.camera_row.confirmed)
+        self.live_page.camera_row.asked.connect(self.ask_setting)
+        self.ask_magnify.connect(self._hardware.magnify)
+        self.live_page.camera_row.zoom_asked.connect(self._magnify)
+        self.view.magnify_at.connect(self._magnify_at)
         self.ask_calibrate.connect(self._hardware.calibrate)
         self.ask_calibrate_colour.connect(self._hardware.calibrate_colour)
         self.ask_shoot.connect(self._hardware.shoot)
@@ -476,6 +488,8 @@ class MainWindow(RollPart, ScanPart, FramesPart, DevelopPart, FinishPart, Preset
             has_raws=self._has_raws(),
         )
         self._update_framing(now)
+        self.live_page.camera_row.set_locked(now.in_session or not now.idle)  # a session shoots at its preset's
+        self.live_page.camera_row.set_busy(not now.idle)
         self._update_roll_page(now)
         self._update_scan_page(now)
         self._update_finish_page(now)
@@ -488,12 +502,25 @@ class MainWindow(RollPart, ScanPart, FramesPart, DevelopPart, FinishPart, Preset
 
     def _update_framing(self, now: Now) -> None:
         """The Scanlight lit for framing only while it is framed by: in a session at its preset's level,
-        in the calibration wizard at the wizard's; off otherwise.
+        in the calibration wizard at the wizard's; off otherwise. Both keep the camera's Auto ISO off.
         Asked of the hardware thread only when it changes."""
         light = self._session_preset().framing_light() if now.in_session else self._wizard_light if now.calibrating else LIGHT_OFF
         if light != self._framing:
             self._framing = light
             self.ask_framing.emit(light)
+        holding = now.in_session or now.calibrating
+        if holding != self._holding:
+            self._holding = holding
+            self.ask_hold.emit(holding)
+            if now.in_session:  # the session's ISO and aperture, shown under the live view from its start
+                self._ask_settings_of(self._session_preset())
+
+    def _ask_settings_of(self, preset: Preset) -> None:
+        """Put the camera on a preset's ISO and aperture, where TetherInvert sets them: as a session
+        starts, and as Recalibrate opens. The jobs set them again before they shoot."""
+        for key, value in (("iso", preset.iso), ("aperture", preset.aperture)):
+            if value and key not in preset.by_hand:
+                self.ask_setting.emit(key, value)
 
     def _confirm(self, title: str, text: str) -> bool:
         """A yes-or-no question. Every question to the operator is a method of its own, so the tests can answer it."""

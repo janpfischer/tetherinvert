@@ -34,3 +34,28 @@ _Avoid_: series, sequence, group, burst
 A file of the sensor's own counts, with no white balance and no colour interpolated: the camera's
 own file of a shot, or the one merged from a pixel-shift set.
 _Avoid_: original, camera file
+
+### Framing and focusing
+
+**Live view**:
+The camera's continuous picture of the film in the holder, shown in the window for framing,
+focusing and drawing the film base rectangle. It is never scanned.
+_Avoid_: preview, viewfinder
+
+**Magnification**:
+The camera showing part of its sensor in the live view at full detail, around a chosen point, to
+focus on the grain.
+_Avoid_: zoom (a zoom lens changes its focal length), crop
+
+### Camera settings
+
+**By hand**:
+A camera setting TetherInvert cannot change, so the operator sets it on the camera and keeps it:
+the f-stop of a lens without electronic contacts, an ISO fixed on the camera's dial. A preset
+records it, and every session reminds the operator of it.
+_Avoid_: manual, fixed, locked
+
+**Auto ISO**:
+The camera choosing its own ISO for each shot while still reporting the one that was set. It is
+switched off for as long as TetherInvert shoots, and put back as it was afterwards.
+_Avoid_: ISO auto, auto sensitivity

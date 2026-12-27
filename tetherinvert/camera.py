@@ -15,14 +15,21 @@ The guards below exist because of how libgphoto2 behaves, not out of caution:
 * With Pixel Shift on in the camera's menu one release brings a set: the first shot as the
   capture's file, the others as files added while the sensor moves. Every shot is taken off the
   camera, wanted or not, so its memory never fills.
+* Some bodies list their shutter speeds only after their first shot (a Nikon Z f offers just the
+  speed it is on, read-only, until then). Opening such a body takes one shot and throws it away.
+* Magnifying the live view is a different setting per vendor (MAGNIFIERS). Every shot leaves it
+  first: a body may refuse to shoot magnified, and a frame is never meant to be a close-up.
 """
 
 from __future__ import annotations
 
+import math
 import os
 import re
+import tempfile
 import threading
 import time
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Optional
 
@@ -34,6 +41,22 @@ RAW_SUFFIXES = {
     ".arw", ".cr2", ".cr3", ".crw", ".dng", ".erf", ".iiq", ".nef", ".nrw", ".orf",
     ".pef", ".raf", ".raw", ".rw2", ".rwl", ".sr2", ".srw", ".x3f", ".3fr",
 }  # fmt: skip
+# Where vendors keep the choice of file: Nikon and Sony call it image quality, Canon image format.
+FILE_FORMATS = ("imagequality", "imageformat")
+RAW_NAMES = re.compile(r"raw|nef|arw|\bcr[23]\b|raf|orf|rw2|dng|pef|srw|3fr|iiq|x3f", re.IGNORECASE)
+NOT_RAW = re.compile(r"jpe?g|heif|hif|tiff|fine|normal|basic|\+", re.IGNORECASE)  # a RAW with a picture beside it
+# Auto ISO as a switch beside the ISO (Nikon). Other bodies offer Auto as one of the ISO values,
+# which a calibration replaces by the lowest fixed ISO (session.Scanner._stated).
+AUTO_ISO = ("autoiso",)
+LIVE_VIEW_SIZE = "liveviewsize"
+LIVE_VIEW_WIDTHS = {"QVGA": 320, "VGA": 640, "SVGA": 800, "XGA": 1024, "HD": 1280, "FHD": 1920}
+# How each vendor magnifies the live view: the setting, and how a step and its point are written.
+# Nikon: the zoom area's width in sensor pixels ("0" off), placed by the AF point in sensor pixels
+# (written only; it reads back 0x0). Sony: the magnifier's factor and its point on a 640 x 480 grid,
+# reported a step late. Canon: the zoom factor, centred (not tried on a body).
+NIKON_ZOOM, NIKON_POINT, NIKON_SIZE = "liveviewzoomarea", "changeafarea", "imagesize"
+SONY_MAGNIFIER, SONY_GRID = "focusmagnifier", (640, 480)
+CANON_ZOOM = "eoszoom"
 WRITE_SETTLE_S = 3.0
 CLAIMED = -53  # GP_ERROR_IO_USB_CLAIM: another program holds the camera
 SET_WAIT_S = 20.0  # the longest the next shot of a pixel-shift set is waited for: the camera's delay and interval, the shutter
@@ -49,6 +72,66 @@ def wrong_set(got: int, shots: int) -> str:
     if got <= 1:
         return f"{sent}: its Pixel Shift is off. Turn it on in the camera's menu, at {shots} shots with no delay, or switch Pixel shift off for the roll."
     return f"{sent}. Set Pixel Shift in the camera's menu to {shots} shots."
+
+
+FIXED_ADVICE = "Put the camera in M; on a body with a shutter dial (Nikon Z f), turn it to 1/3 STEP."
+
+
+@dataclass(frozen=True)
+class Magnification:
+    """One step of a body's live-view magnification: what is written for it, and how it is named:
+    in % of the sensor's pixels where that is known (100 % is one sensor pixel per live-view pixel),
+    else by the body's own factor."""
+
+    value: str
+    percent: Optional[float]
+    factor: Optional[float] = None
+    span: Optional[float] = None  # how much of the frame's width it shows; None: not known
+
+    def around(self, centre: tuple[float, float], point: tuple[float, float]) -> tuple[float, float]:
+        """A point of the magnified picture (fractions of it) as a point of the whole frame, the
+        picture being magnified around `centre`."""
+        span = self.span or 0.0
+        return centre[0] + (point[0] - 0.5) * span, centre[1] + (point[1] - 0.5) * span
+
+    @property
+    def label(self) -> str:
+        return f"{self.percent:.0f} %" if self.percent else f"×{self.factor:g}"
+
+
+def nearest_to_full_size(steps: list[Magnification]) -> Optional[Magnification]:
+    """The step that shows the grain: the one nearest 100 %; where % is not known, the first."""
+    known = [step for step in steps if step.percent]
+    if known:
+        return min(known, key=lambda step: abs(math.log2(step.percent / 100)))
+    return steps[0] if steps else None
+
+
+def jpeg_width(data: bytes) -> int:
+    """A JPEG's width from its frame header; 0 when there is none."""
+    at = 2
+    while at + 9 < len(data):
+        if data[at] != 0xFF:
+            return 0
+        marker, length = data[at + 1], int.from_bytes(data[at + 2 : at + 4], "big")
+        if 0xC0 <= marker <= 0xCF and marker not in (0xC4, 0xC8, 0xCC):
+            return int.from_bytes(data[at + 7 : at + 9], "big")
+        at += 2 + length
+    return 0
+
+
+def live_view_width(choice: str) -> int:
+    """The width a live-view size stands for: 'XGA' 1024, '1024x768' 1024; 0 when it does not say."""
+    found = re.search(r"(\d+)\s*x\s*\d+", choice)
+    return int(found.group(1)) if found else LIVE_VIEW_WIDTHS.get(choice.strip().upper(), 0)
+
+
+def _number(text: str) -> bool:
+    try:
+        float(text)
+        return True
+    except ValueError:
+        return False
 
 
 def _is_raw(name: str) -> bool:
@@ -84,6 +167,10 @@ class GphotoCamera:
         self._can_preview = True
         self.model = ""
         self.last_name = ""  # the camera's own name for the last still
+        self.notes: list[str] = []  # what opening the camera changed or found, for the log
+        self.refused: set[str] = set()  # settings the body would not change although it offered the value
+        self.magnified: Optional[Magnification] = None  # the live view's magnification now; None: the whole frame
+        self._live_width = 0  # of the last live-view picture, which a Nikon's zoom area is measured against
 
     @property
     def has_live_view(self) -> bool:
@@ -108,9 +195,13 @@ class GphotoCamera:
                 raise CameraError(f"could not open the camera (is it in PC Remote mode?): {exc}") from exc
             self._camera = camera
             self._names = {}
+            self.notes, self.refused, self.magnified = [], set(), None
             self.model = self._read_model()
             self._can_preview = self._read_preview_ability()
             self._prefer_memory_capture()
+            self._prefer_raw_only()
+            self._prefer_large_live_view()
+            self._unlock()
 
     def close(self) -> None:
         with self._lock:
@@ -168,6 +259,55 @@ class GphotoCamera:
             if choice not in only and self._write("capturetarget", choice):
                 return
 
+    def _prefer_raw_only(self) -> None:
+        """Ask the body for its RAW alone, no JPEG or HEIF beside it, and say which it is on."""
+        for name in FILE_FORMATS:
+            try:
+                widget = self._camera.get_single_config(name)
+            except self._gp.GPhoto2Error:
+                continue
+            current = self._value_of(widget) or ""
+            if RAW_NAMES.search(current) and not NOT_RAW.search(current):
+                self.notes.append(f"Image quality: {current}, RAW only.")
+                return
+            for choice in self._choices_of(widget):
+                if RAW_NAMES.search(choice) and not NOT_RAW.search(choice) and self._write(name, choice):
+                    self.notes.append(f"Image quality set to {choice}, RAW only (it was {current or 'not reported'}).")
+                    return
+            self.notes.append(f"Image quality is {current or 'not reported'} and could not be set to RAW only: set that on the camera.")
+            return
+
+    def _prefer_large_live_view(self) -> None:
+        """The largest live view the body offers: a sharper picture to frame and focus by."""
+        try:
+            widget = self._camera.get_single_config(LIVE_VIEW_SIZE)
+        except self._gp.GPhoto2Error:
+            return
+        widths = {choice: live_view_width(choice) for choice in self._choices_of(widget)}
+        widths = {choice: width for choice, width in widths.items() if width}
+        if not widths:
+            return
+        largest = max(widths, key=widths.get)
+        if self._value_of(widget) != largest and self._write(LIVE_VIEW_SIZE, largest):
+            self.notes.append(f"Live view set to {largest}, {widths[largest]} pixels wide.")
+
+    def _unlock(self) -> None:
+        """One shot, thrown away, when the shutter or ISO cannot be set yet: some bodies list
+        their choices only after a first shot. At most once per opening."""
+        if not any(self._fixed(key) for key in ("shutter", "iso")):
+            return
+        try:
+            with tempfile.TemporaryDirectory(prefix="tetherinvert-") as scratch:
+                self.capture(Path(scratch) / "unlock", check=False)
+        except CameraError as exc:
+            self.notes.append(f"A test shot to read the camera's settings failed: {exc}")
+            return
+        fixed = [key for key in ("shutter", "iso") if self._fixed(key)]
+        self.notes.append(
+            "The camera listed its settings only after a first shot: one test shot was taken and deleted."
+            + (f" Still fixed on the camera: {' and '.join(fixed)}. {FIXED_ADVICE}" if fixed else "")
+        )
+
     def keeps_card_copy(self) -> Optional[bool]:
         """True when the body also writes every still to its memory card; None when it does not say."""
         with self._lock:
@@ -201,6 +341,46 @@ class GphotoCamera:
             return None  # reading it would crash the process
         return widget.get_value()
 
+    def _fixed(self, key: str) -> bool:
+        """The body reports `key` but cannot be set to anything else: read-only, or one choice."""
+        name = self._name(key)
+        if name is None:
+            return False
+        widget = self._require().get_single_config(name)
+        return bool(getattr(widget, "get_readonly", lambda: 0)()) or len(self._choices_of(widget)) <= 1
+
+    def fixed(self, key: str) -> bool:
+        """Whether 'iso', 'shutter' or 'aperture' is reported but cannot be changed from here:
+        read-only, one choice, or a change it offered and then would not make."""
+        with self._lock:
+            try:
+                return key in self.refused or self._fixed(key)
+            except self._gp.GPhoto2Error:
+                return False
+
+    def auto_iso(self) -> Optional[bool]:
+        """Whether the body's Auto ISO switch is on; None when it has none."""
+        with self._lock:
+            for name in AUTO_ISO:
+                try:
+                    value = self._value_of(self._require().get_single_config(name))
+                except self._gp.GPhoto2Error:
+                    continue
+                return None if value is None else value.strip().lower() in ("on", "1", "true")
+        return None
+
+    def set_auto_iso(self, on: bool) -> bool:
+        """Switch Auto ISO on or off. False when the body has no such switch or would not take it."""
+        with self._lock:
+            for name in AUTO_ISO:
+                try:
+                    offered = self._choices_of(self._require().get_single_config(name))
+                except self._gp.GPhoto2Error:
+                    continue
+                wanted = [choice for choice in offered if choice.strip().lower() in (("on", "1") if on else ("off", "0"))]
+                return bool(wanted) and self._write(name, wanted[0])
+        return False
+
     def choices(self, key: str) -> list[str]:
         """What the body offers for 'iso', 'shutter' or 'aperture'; empty when it offers nothing."""
         with self._lock:
@@ -220,10 +400,18 @@ class GphotoCamera:
             return self._value_of(self._require().get_single_config(name))
 
     def set(self, key: str, value: str) -> bool:
-        """Write a setting and wait until the body reports it. False when it does not take."""
+        """Write a setting and wait until the body reports it. False when it does not take; a value
+        it offered and then would not take makes the setting `fixed` (an ISO held by its dial)."""
         with self._lock:
             name = self._name(key)
-            return name is not None and self._write(name, value)
+            if name is None:
+                return False
+            if self._write(name, value):
+                self.refused.discard(key)
+                return True
+            if value in self._choices_of(self._require().get_single_config(name)):
+                self.refused.add(key)
+            return False
 
     def _write(self, name: str, value: str, settle_s: Optional[float] = None) -> bool:
         camera = self._require()
@@ -265,6 +453,86 @@ class GphotoCamera:
                 found.append(("(settings could not be listed)", str(exc)))
         return found
 
+    # ----- magnification -----
+
+    def magnifications(self) -> list[Magnification]:
+        """The body's live-view magnification steps, least first; empty when it has none."""
+        with self._lock:
+            try:
+                camera = self._require()
+                if self._has(NIKON_ZOOM):
+                    areas = [int(c) for c in self._choices_of(camera.get_single_config(NIKON_ZOOM)) if c.isdigit() and int(c)]
+                    width, sensor = self._live_width or 1024, self._sensor_size()[0]
+                    return [Magnification(str(area), 100.0 * width / area, None, area / sensor if sensor else None) for area in sorted(areas, reverse=True)]
+                if self._has(SONY_MAGNIFIER):
+                    factors = [float(c) for c in self._choices_of(camera.get_single_config(SONY_MAGNIFIER)) if _number(c) and float(c) > 1]
+                    return [Magnification(f"{factor:g}", None, factor, 1 / factor) for factor in sorted(factors)]
+                if self._has(CANON_ZOOM):
+                    return [Magnification("5", None, 5.0, 0.2), Magnification("10", None, 10.0, 0.1)]
+            except self._gp.GPhoto2Error:
+                pass
+        return []
+
+    def magnify(self, step: Optional[Magnification], point: tuple[float, float] = (0.5, 0.5)) -> bool:
+        """Magnify the live view at `step` around `point` (x, y as fractions of the camera's frame),
+        or show the whole frame again (None). False when the body would not."""
+        with self._lock:
+            try:
+                done = self._magnify(step, point)
+            except self._gp.GPhoto2Error:
+                done = False
+            if done:
+                self.magnified = step
+            return done
+
+    def _magnify(self, step: Optional[Magnification], point: tuple[float, float]) -> bool:
+        x, y = min(max(point[0], 0.0), 1.0), min(max(point[1], 0.0), 1.0)
+        if self._has(NIKON_ZOOM):
+            if step is not None:
+                width, height = self._sensor_size()
+                if width:
+                    self._put(NIKON_POINT, f"{round(x * width)}x{round(y * height)}")
+                self._put(NIKON_ZOOM, "0")  # so the point is taken up again at the same step
+            return self._put(NIKON_ZOOM, step.value if step else "0")
+        if self._has(SONY_MAGNIFIER):
+            across, down = SONY_GRID
+            return self._put(SONY_MAGNIFIER, f"{step.value},{round(x * across)},{round(y * down)}" if step else "Off")
+        if self._has(CANON_ZOOM):
+            return self._put(CANON_ZOOM, step.value if step else "1")
+        return False
+
+    def _has(self, name: str) -> bool:
+        try:
+            self._require().get_single_config(name)
+            return True
+        except self._gp.GPhoto2Error:
+            return False
+
+    def _put(self, name: str, value: str) -> bool:
+        """Write without waiting for the read-back: a magnifier reports late, or not at all."""
+        widget = self._require().get_single_config(name)
+        widget.set_value(value)
+        self._require().set_single_config(name, widget)
+        return True
+
+    def _sensor_size(self) -> tuple[int, int]:
+        """The largest image size the body offers, as (width, height): its sensor; (0, 0) unknown."""
+        try:
+            sizes = [re.match(r"(\d+)x(\d+)", c) for c in self._choices_of(self._require().get_single_config(NIKON_SIZE))]
+        except self._gp.GPhoto2Error:
+            return 0, 0
+        sizes = [(int(m.group(1)), int(m.group(2))) for m in sizes if m]
+        return max(sizes) if sizes else (0, 0)
+
+    def _whole_frame(self) -> None:
+        """Before a shot: the live view back to the whole frame."""
+        if self.magnified is not None:
+            try:
+                self._magnify(None, (0.5, 0.5))
+            except self._gp.GPhoto2Error:
+                pass
+            self.magnified = None
+
     # ----- stills and live view -----
 
     def capture(self, stem: Path, check: bool = True) -> Path:
@@ -275,6 +543,7 @@ class GphotoCamera:
         gp = self._gp
         with self._lock:
             camera = self._require()
+            self._whole_frame()
             try:
                 added: list[tuple[str, str]] = []
                 try:
@@ -303,6 +572,7 @@ class GphotoCamera:
         received: list[tuple[str, bytes]] = []
         with self._lock:
             camera = self._require()
+            self._whole_frame()
             try:
                 added: list[tuple[str, str]] = []
                 try:
@@ -387,6 +657,9 @@ class GphotoCamera:
         with self._lock:
             try:
                 frame = self._require().capture_preview()
-                return bytes(memoryview(frame.get_data_and_size())) or None
+                data = bytes(memoryview(frame.get_data_and_size())) or None
             except self._gp.GPhoto2Error:
                 return None
+            if data and self.magnified is None:
+                self._live_width = jpeg_width(data) or self._live_width
+            return data

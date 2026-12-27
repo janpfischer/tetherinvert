@@ -21,6 +21,7 @@ from PySide6.QtGui import QImage
 from PySide6.QtWidgets import QApplication, QComboBox, QLineEdit, QPlainTextEdit, QWidget
 
 from .. import development, invert, orient, paths
+from ..camera import nearest_to_full_size
 from ..session import JPEG_DEFAULTS, SHEET_DEFAULTS, Roll, delete_frame, frame_files, has_raws
 from .develop import BASE_LABELS
 from .viewer import KEYS, LIVE, THUMB_EDGE, Request, saturation_key, summary
@@ -47,6 +48,7 @@ class FramesPart:
         self._tab_down = False  # a Tab press the window acted on, until its release
         self._live_icon_at = 0.0
         self._orientation = dict(orient.UPRIGHT)  # for the next scans: set on the live view, recorded per frame
+        self._zoom_point = (0.5, 0.5)  # where the live view is magnified, in the camera's frame
         self._developments = development.Developments({}, frozenset())  # the strip's roll: each frame's base, points, corrections, orientation
         self._kinds: dict[int, str] = {}  # each frame's kind (kinds.KINDS): C, M, Y and Sat do nothing on black and white
         self._matched = False  # the roll's: prints developed with shared points
@@ -199,10 +201,40 @@ class FramesPart:
         self._update_develop_column()
 
     def _show_live(self) -> None:
-        """Esc, Home: the live view, on Scan; with the calibration wizard open, which has it, Presets stays."""
+        """Esc, Home: the live view, on Scan; with the calibration wizard open, which has it, Presets stays.
+        On the live view magnified, first the whole frame again."""
+        if self._shown == LIVE and self.view.isVisible() and self._camera.get("magnified"):
+            self._magnify(None)
+            return
         self._show(LIVE)
         if self._step != "scan" and not (self._step == "presets" and self._calibrating()):
             self._set_step("scan")
+
+    def _magnify_at(self, x: float, y: float) -> None:
+        """A double click on the live view: magnified there, at the step it is at, else the one
+        nearest 100 %. Magnified, the click is a point of the close-up: the view moves there."""
+        steps, now = self.live_page.camera_row.steps(), self._camera.get("magnified")
+        if not steps or self._busy:
+            return
+        point = now.around(self._zoom_point, (x, y)) if now is not None else (x, y)
+        self._zoom_point = (min(max(point[0], 0.0), 1.0), min(max(point[1], 0.0), 1.0))
+        self._magnify(now or nearest_to_full_size(steps))
+
+    def _magnify(self, step) -> None:
+        """The live view at `step` (camera.Magnification) around the point double-clicked last; None:
+        the whole frame."""
+        if not self._busy:
+            self.ask_magnify.emit(step, *self._zoom_point)
+
+    def _step_magnification(self, change: int) -> None:
+        """+ and −: one step more or less, the least back to the whole frame."""
+        steps, now = self.live_page.camera_row.steps(), self._camera.get("magnified")
+        if not steps:
+            return
+        at = next((index for index, step in enumerate(steps) if now is not None and step.value == now.value), -1)
+        to = min(max(at + change, -1), len(steps) - 1)
+        if to != at:
+            self._magnify(steps[to] if to >= 0 else None)
 
     def _set_orientation(self, orientation: dict) -> None:
         """How the next frames are stored, turned and mirrored; the live view shows it already."""
@@ -381,6 +413,10 @@ class FramesPart:
             self._orient("mirror" if key == Qt.Key.Key_M else "left" if shift else "right")
             return True
         if self._shown == LIVE:
+            # + and −: how much the live view is magnified. = is + unshifted on an English keyboard.
+            if kind == QEvent.Type.KeyPress and key in (Qt.Key.Key_Plus, Qt.Key.Key_Equal, Qt.Key.Key_Minus) and self.view.isVisible():
+                self._step_magnification(-1 if key == Qt.Key.Key_Minus else 1)
+                return True
             return super().eventFilter(watched, event)
         if kind == QEvent.Type.KeyPress and event.modifiers() & Qt.KeyboardModifier.ControlModifier and key in (Qt.Key.Key_C, Qt.Key.Key_V):  # ⌘ on a Mac
             if not event.isAutoRepeat():

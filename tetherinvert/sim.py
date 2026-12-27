@@ -23,7 +23,7 @@ import numpy as np
 import tifffile
 
 from . import paths
-from .camera import EXTRA_SHOTS, CameraError, wrong_set
+from .camera import EXTRA_SHOTS, CameraError, Magnification, wrong_set
 from .kinds import EXPOSURES
 from .pixelshift import OFFSETS
 
@@ -256,9 +256,23 @@ class SimCamera:
         self.pixel_shift = 0  # the camera menu's Pixel Shift: shots per release, 0 off
         self.unsteady = 0  # this many pixel-shift sets to come move: the film creeps UNSTEADY_PX from shot to shot
         self.last_name = "capt_SIM00001.DNG"
+        self.notes: list[str] = []  # what opening it changed (GphotoCamera): a simulator has nothing to change
+        self.magnified: Optional[Magnification] = None
+        self._zoom_point = (0.5, 0.5)
 
     def open(self) -> None:
         pass
+
+    def fixed(self, key: str) -> bool:
+        return False
+
+    def magnifications(self) -> list[Magnification]:
+        """100 % shows 640 sensor pixels across, as many as the live view has; 200 % half that."""
+        return [Magnification("640", 100.0, None, 640 / SENSOR[1]), Magnification("320", 200.0, None, 320 / SENSOR[1])]
+
+    def magnify(self, step: Optional[Magnification], point: tuple[float, float] = (0.5, 0.5)) -> bool:
+        self.magnified, self._zoom_point = step, point
+        return True
 
     def keeps_card_copy(self) -> bool:
         return False
@@ -319,6 +333,7 @@ class SimCamera:
         return sorted((key, value) for key, value in self._settings.items() if self.get(key))
 
     def capture(self, stem: Path, check: bool = True) -> Path:
+        self.magnified = None  # a shot leaves magnification, as GphotoCamera's do
         if self.pixel_shift and check:  # a whole set came: the real camera refuses it so (camera.py)
             raise CameraError(EXTRA_SHOTS)
         self._advance(stem)
@@ -326,6 +341,7 @@ class SimCamera:
 
     def capture_set(self, stem: Path, shots: int, progress=lambda done, total: None) -> list[Path]:
         """One release with Pixel Shift on: the sensor moved by a pixel between the shots, as OFFSETS has it."""
+        self.magnified = None
         if self.pixel_shift != shots:
             raise CameraError(wrong_set(self.pixel_shift or 1, shots))
         self._advance(stem)
@@ -381,6 +397,14 @@ class SimCamera:
         return path
 
     def preview(self) -> Optional[bytes]:
-        display = np.clip(4.0 * self._signal(self._film(426, 640)), 0.0, 1.0) ** (1 / 2.2)  # a camera brightens its live view
+        film = self._film(426, 640)
+        if self.magnified is not None:  # a window of the sensor-sized film around the point, at its pixels
+            whole = self._film(*SENSOR)
+            across = int(self.magnified.value)
+            down = across * 426 // 640
+            left = int(np.clip(self._zoom_point[0] * SENSOR[1] - across / 2, 0, SENSOR[1] - across))
+            top = int(np.clip(self._zoom_point[1] * SENSOR[0] - down / 2, 0, SENSOR[0] - down))
+            film = cv2.resize(whole[top : top + down, left : left + across], (640, 426), interpolation=cv2.INTER_LINEAR)
+        display = np.clip(4.0 * self._signal(film), 0.0, 1.0) ** (1 / 2.2)  # a camera brightens its live view
         ok, jpeg = cv2.imencode(".jpg", cv2.cvtColor((display * 255).astype(np.uint8), cv2.COLOR_RGB2BGR))
         return jpeg.tobytes() if ok else None

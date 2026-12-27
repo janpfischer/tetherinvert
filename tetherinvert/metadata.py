@@ -26,6 +26,7 @@ from typing import Optional
 from xml.sax.saxutils import escape
 
 from . import __version__, invert, kinds, paths
+from .calibrate import shutter_name
 
 FILM_NS = "http://ns.tetherinvert.org/film/1.0/"
 SCAN_NS = "http://ns.tetherinvert.org/scan/1.0/"
@@ -289,7 +290,7 @@ def scan_context(roll) -> dict:
     flat = FlatField.load(roll.folder) if roll.flatfield else None
     context = {"Roll": roll.name, "Software": f"TetherInvert {__version__}"}
     if preset is not None:
-        exposure = " · ".join(filter(None, [f"ISO {preset.iso}" if preset.iso else "", f"{preset.shutter} s", preset.aperture]))
+        exposure = " · ".join(filter(None, [f"ISO {preset.iso}" if preset.iso else "", f"{shutter_name(preset.shutter)} s", preset.aperture]))
         by_hand = [name.lower() for name, _value, manual in preset.settings() if manual and name != "Light"]
         context["Camera"] = preset.camera
         context["Preset"] = f"{preset.name} ({'colour' if kinds.colour(preset.kind) else 'black and white'})"

@@ -12,11 +12,11 @@ import pytest
 import tifffile
 
 from tetherinvert import development, invert, paths, preview, sim
-from tetherinvert.calibrate import FULL, TARGET, CalibrationError, Roi, shutter_seconds, true_seconds, usable_ladder
+from tetherinvert.calibrate import FULL, TARGET, CalibrationError, Roi, shutter_name, shutter_seconds, true_seconds, usable_ladder
 from tetherinvert.camera import CameraError, GphotoCamera
 from tetherinvert.cli import main as cli
 from tetherinvert.scanlight import Scanlight, packet
-from tetherinvert.session import Frame, Preset, PresetStore, Roll, Scanner, render, render_roll, write_prints
+from tetherinvert.session import Frame, Preset, PresetStore, Roll, Scanner, ScanError, render, render_roll, write_prints
 
 BASE = Roi(*sim.BASE_ROI)
 
@@ -165,7 +165,9 @@ class FakeGphoto:
             "capturetarget": ["card", "card+sdram", "sdram"],
         }
         self.reads_before_settled = 0
-        self.events = self.deleted = self.unsafe_reads = 0
+        self.readonly: set[str] = set()  # settings the body will not change (yet)
+        self.after_first_shot: dict[str, list[str]] = {}  # choices a body lists only once it has shot
+        self.events = self.deleted = self.unsafe_reads = self.shots = 0
         self.set_size = 1  # the camera menu's Pixel Shift: shots per release
         self.queued: list[str] = []  # a set's shots still to come, as files added
 
@@ -196,6 +198,9 @@ class FakeWidget:
 
     def set_value(self, value):
         self.pending = value
+
+    def get_readonly(self):
+        return int(self.name in self.gp.readonly)
 
 
 class FakeFile:
@@ -237,6 +242,10 @@ class FakeCamera:
         self.gp.reads_before_settled = 2  # the body reports a new value only after a moment
 
     def capture(self, _kind):
+        self.gp.shots += 1
+        for name, choices in self.gp.after_first_shot.items():
+            self.gp.options[name] = choices
+            self.gp.readonly.discard(name)
         self.gp.events = 2
         self.gp.queued = [f"capt_DSC0000{shot}.ARW" for shot in range(2, self.gp.set_size + 1)]
         return type("Taken", (), {"folder": "/", "name": self.gp.still_name})()
@@ -274,6 +283,99 @@ def test_camera_settings_and_capture(tmp_path):
     assert path.name == "Roll.01_001_R.ARW" and path.read_bytes() == ARW and camera.last_name == "capt_DSC00001.ARW"
     assert gp.events == 0 and gp.deleted == 1  # events drained, file removed from the body
     assert camera.preview() == b"\xff\xd8jpeg"
+
+
+def test_opening_the_camera_asks_for_raw_only_and_its_largest_live_view_and_says_so():
+    gp = FakeGphoto()
+    gp.values |= {"imagequality": "NEF+Fine", "liveviewsize": "VGA"}
+    gp.options |= {"imagequality": ["JPEG Fine", "NEF (Raw)", "NEF+Fine"], "liveviewsize": ["QVGA", "VGA", "XGA"]}
+    camera = GphotoCamera(gp)
+    camera.open()
+    assert gp.values["imagequality"] == "NEF (Raw)" and gp.values["liveviewsize"] == "XGA"
+    assert camera.notes == ["Image quality set to NEF (Raw), RAW only (it was NEF+Fine).", "Live view set to XGA, 1024 pixels wide."]
+    assert gp.shots == 0  # every setting could be set: no shot
+
+    gp = FakeGphoto()
+    gp.values["imagequality"], gp.options["imagequality"] = "RAW", ["RAW", "RAW+JPEG", "JPEG"]  # a Sony already on RAW
+    camera = GphotoCamera(gp)
+    camera.open()
+    assert camera.notes == ["Image quality: RAW, RAW only."]
+
+
+def test_a_body_that_lists_its_shutter_speeds_only_after_a_shot_gets_one_thrown_away():
+    """A Nikon Z f offers only the speed it is on, read-only, until its first shot."""
+    gp = FakeGphoto()
+    gp.values["shutterspeed"], gp.options["shutterspeed"], gp.readonly = "1/125", ["1/125"], {"shutterspeed"}
+    gp.after_first_shot = {"shutterspeed": ["1/250", "1/125", "1/30"]}
+    camera = GphotoCamera(gp)
+    camera.open()
+    assert gp.shots == 1 and gp.deleted == 1  # the shot taken off the body
+    assert not camera.fixed("shutter") and camera.set("shutter", "1/30")
+    assert camera.notes == ["The camera listed its settings only after a first shot: one test shot was taken and deleted."]
+
+    gp = FakeGphoto()  # the shutter dial on a marked speed: the shot changes nothing
+    gp.values["shutterspeed"], gp.options["shutterspeed"] = "1/125", ["1/125"]
+    camera = GphotoCamera(gp)
+    camera.open()
+    assert gp.shots == 1 and camera.fixed("shutter") and "Still fixed on the camera: shutter." in camera.notes[0]
+    assert "1/3 STEP" in camera.notes[0]
+
+
+def test_the_cameras_auto_iso_switch_is_read_and_set(monkeypatch):
+    import tetherinvert.camera as module
+
+    monkeypatch.setattr(module, "WRITE_SETTLE_S", 0.3)
+    gp = FakeGphoto()
+    camera = GphotoCamera(gp)
+    assert camera.auto_iso() is None and not camera.set_auto_iso(False)  # a body without the switch
+    gp.values["autoiso"], gp.options["autoiso"] = "On", ["On", "Off"]  # a Nikon's
+    assert camera.auto_iso() is True
+    assert camera.set_auto_iso(False) and gp.values["autoiso"] == "Off" and camera.auto_iso() is False
+
+
+def test_an_iso_the_body_offers_but_will_not_take_is_fixed(monkeypatch):
+    """A body whose ISO is held by its dial lists every ISO and changes none."""
+    import tetherinvert.camera as module
+
+    class Dial(FakeCamera):
+        def set_single_config(self, name, widget):
+            if name != "iso":
+                super().set_single_config(name, widget)
+
+    monkeypatch.setattr(module, "WRITE_SETTLE_S", 0.3)
+    gp = FakeGphoto()
+    gp.values["iso"], gp.Camera = "100", lambda: Dial(gp)
+    camera = GphotoCamera(gp)
+    assert not camera.fixed("iso")
+    assert not camera.set("iso", "200") and camera.fixed("iso")
+    assert not camera.set("iso", "6400") and camera.refused == {"iso"}  # not offered: no news about the body
+
+
+def test_a_nikon_and_a_sony_magnify_their_live_view_where_asked_and_every_shot_leaves_it(tmp_path):
+    from tetherinvert.camera import nearest_to_full_size
+
+    gp = FakeGphoto()  # a Nikon Z f: the zoom area in sensor pixels, placed by the AF point
+    gp.values |= {"liveviewzoomarea": "0", "changeafarea": "0x0", "imagesize": "6048x4032"}
+    gp.options |= {"liveviewzoomarea": ["0", "256", "512", "1024", "2048"], "changeafarea": [], "imagesize": ["6048x4032", "3024x2016"]}
+    camera = GphotoCamera(gp)
+    steps = camera.magnifications()
+    assert [step.label for step in steps] == ["50 %", "100 %", "200 %", "400 %"] and nearest_to_full_size(steps) == steps[1]
+    assert camera.magnify(steps[1], (0.25, 0.5)) and camera.magnified == steps[1]
+    assert gp.values["changeafarea"] == "1512x2016" and gp.values["liveviewzoomarea"] == "1024"
+    assert steps[1].around((0.25, 0.5), (1.0, 0.5)) == pytest.approx((0.25 + 0.5 * 1024 / 6048, 0.5))  # a point of the close-up
+    camera.capture(tmp_path / "shot")
+    assert gp.values["liveviewzoomarea"] == "0" and camera.magnified is None
+
+    gp = FakeGphoto()  # a Sony: the magnifier's factor and its point on a 640 x 480 grid
+    gp.values["focusmagnifier"], gp.options["focusmagnifier"] = "Off,320,240", ["Off", "1", "6.1", "12.1"]
+    camera = GphotoCamera(gp)
+    steps = camera.magnifications()
+    assert [step.label for step in steps] == ["×6.1", "×12.1"] and nearest_to_full_size(steps) == steps[0]
+    assert camera.magnify(steps[0], (0.25, 0.5)) and gp.values["focusmagnifier"] == "6.1,160,240"
+    camera.capture(tmp_path / "shot")
+    assert gp.values["focusmagnifier"] == "Off" and camera.magnified is None
+
+    assert GphotoCamera(FakeGphoto()).magnifications() == []  # a body without: nothing offered
 
 
 def test_the_simulator_shows_real_pictures_in_turn(tmp_path, monkeypatch):
@@ -425,6 +527,34 @@ def test_camera_refuses_a_set_of_another_size(tmp_path, monkeypatch):
     assert not list(tmp_path.iterdir()) and gp.deleted == 9 and not gp.queued  # every shot off the body, none kept
 
 
+def tiff_with_iso(order: str, entries: list[tuple[int, int, int]]) -> bytes:
+    """A TIFF container like a RAW's: IFD0 points at an EXIF IFD holding `entries` (tag, type, value)."""
+    import struct
+
+    magic = b"II*\x00" if order == "<" else b"MM\x00*"
+    ifd0 = struct.pack(order + "H", 1) + struct.pack(order + "HHII", 0x8769, 4, 1, 26) + struct.pack(order + "I", 0)
+    exif = struct.pack(order + "H", len(entries))
+    for tag, kind, value in entries:
+        exif += struct.pack(order + "HHI", tag, kind, 1) + (struct.pack(order + "HH", value, 0) if kind == 3 else struct.pack(order + "I", value))
+    return magic + struct.pack(order + "I", 8) + ifd0 + exif + struct.pack(order + "I", 0) + bytes(64)
+
+
+def test_a_raws_iso_is_read_from_its_exif(tmp_path):
+    from tetherinvert.raw import raw_iso
+
+    cases = {
+        "little.NEF": (tiff_with_iso("<", [(0x8827, 3, 400)]), 400),
+        "big.ARW": (tiff_with_iso(">", [(0x8827, 3, 1600)]), 1600),
+        "high.CR2": (tiff_with_iso("<", [(0x8827, 3, 65535), (0x8832, 4, 102400)]), 102400),  # too high for the first tag
+        "none.DNG": (tiff_with_iso("<", [(0x9003, 3, 7)]), None),  # says no ISO
+        "a.JPG": (JPEG, None),
+    }
+    for name, (data, iso) in cases.items():
+        (tmp_path / name).write_bytes(data)
+        assert raw_iso(tmp_path / name) == iso, name
+    assert raw_iso(tmp_path / "missing.NEF") is None
+
+
 def test_undecodable_files_explain_themselves(tmp_path, monkeypatch):
     from tetherinvert.raw import RawError, decode_linear, sniff
 
@@ -461,11 +591,75 @@ def test_undecodable_files_explain_themselves(tmp_path, monkeypatch):
 # ----- calibration -----
 
 
+def test_calibration_refuses_a_shutter_fixed_on_the_camera_before_its_first_shot():
+    scanner = rig()
+    scanner.camera.fixed = lambda key: key == "shutter"  # a shutter dial on a marked speed
+    shots = []
+    scanner.camera.capture = lambda stem, check=True: shots.append(stem)
+    with pytest.raises(CalibrationError, match="cannot be set from here.*1/3 STEP"):
+        scanner.calibrate("film", BASE)
+    assert shots == []
+
+
+def test_a_calibration_whose_first_shot_was_taken_at_another_iso_stops(monkeypatch):
+    """Auto ISO on: the body reports ISO 100 and shoots at 400."""
+    import tetherinvert.calibrate as module
+
+    monkeypatch.setattr(module, "raw_iso", lambda path: 400)
+    with pytest.raises(CalibrationError, match="shot at ISO 400, not at ISO 100.*Switch off Auto ISO"):
+        rig().calibrate("film", BASE)
+    monkeypatch.setattr(module, "raw_iso", lambda path: None)  # a RAW that does not say: no check
+    rig().calibrate("film", BASE)
+
+
+def test_manual_iso_switches_auto_iso_off_and_back_on_only_when_it_was_on():
+    from tetherinvert.session import ManualIso
+
+    class Body:
+        def __init__(self, on):
+            self.on, self.writes = on, []
+
+        def auto_iso(self):
+            return self.on
+
+        def set_auto_iso(self, on):
+            self.writes.append(on)
+            self.on = on
+            return True
+
+    said = []
+    body = Body(True)
+    with ManualIso(body, said.append):
+        assert body.on is False
+    assert body.writes == [False, True] and said[-1] == "Auto ISO switched back on."
+    body = Body(False)
+    with ManualIso(body, said.append):
+        pass
+    assert body.writes == []
+    with ManualIso(object()):  # a camera without the switch
+        pass
+
+
 def test_shutter_labels():
     assert shutter_seconds("1/100") == 0.01 and shutter_seconds("4/10") == 0.4 and shutter_seconds("0.4000s") == 0.4
     assert usable_ladder(["Bulb", "30", "2", "1/3", "1/250", "1/4000", "1/0", ""]) == ["1/250", "1/3", "2"]
     assert true_seconds("1/3") == pytest.approx(0.315, abs=0.001)  # a third-stop rung, not 0.333
     assert true_seconds("1/250") == pytest.approx(1 / 256, rel=0.001)
+
+
+@pytest.mark.parametrize(
+    "label, name",
+    [
+        ("0.0333s", "1/30"), ("0.0769s", "1/13"), ("0.3333s", "1/3"), ("0.6250s", "0.6"), ("1.3000s", "1.3"),  # Nikon Z f
+        ("0.0001s", "1/8000"),  # Nikon rounds to four places
+        ("10/25", "0.4"), ("10/13", "0.8"), ("25/10", "2.5"),  # Nikon's other list
+        ("4/10", "0.4"), ("32/10", "3"), ("1/40", "1/40"), ("30", "30"),  # Sony
+        ("1/7", "1/7"), ("0.45", "0.45"),  # off the ladder: written the common way
+        ("Bulb", "Bulb"), ("0/0", "0/0"),  # no speed: as the camera has it
+    ],
+)  # fmt: skip
+def test_a_shutter_is_shown_by_its_common_name(label, name):
+    assert shutter_name(label) == name
 
 
 @pytest.mark.parametrize("iso, aperture", [("100", "f/8"), ("400", "f/5.6"), ("100", "f/11")])
@@ -1738,6 +1932,29 @@ def test_settings_set_by_hand_are_asked_for_stored_and_left_alone(tmp_path):
 
     forgotten = scanner.calibrate("film", BASE)  # nothing stated: still flagged, so the reminder appears
     assert forgotten.settings()[2] == ("Aperture", "not recorded", True)
+
+
+def test_an_iso_held_by_the_cameras_dial_is_by_hand_and_a_session_on_another_is_refused(tmp_path):
+    scanner = rig()
+    scanner.camera.fixed = lambda key: key == "iso"  # reported, and held by the dial
+    preset = scanner.calibrate("film", BASE)
+    assert preset.by_hand == ("iso",) and preset.iso == "100" and preset.settings()[0] == ("ISO", "100", True)
+    scanner.camera._settings["iso"] = "400"  # the dial turned since
+    with pytest.raises(ScanError, match="ISO is 400 on the camera, but film was calibrated at 100: set the camera to 100"):
+        scanner.scan(Roll.open(tmp_path / "R"), preset)
+    scanner.camera._settings["iso"] = "100"
+    scanner.scan(Roll.open(tmp_path / "R"), preset)
+
+
+def test_a_frame_shot_at_an_iso_of_the_cameras_own_is_refused(tmp_path, monkeypatch):
+    import tetherinvert.calibrate as module
+
+    scanner = rig()
+    preset = scanner.calibrate("film", BASE)
+    monkeypatch.setattr(module, "raw_iso", lambda path: 140)
+    with pytest.raises(ScanError, match="shot at ISO 140, not at ISO 100.*Switch off Auto ISO"):
+        scanner.scan(Roll.open(tmp_path / "R"), preset)
+    assert not list((tmp_path / "R" / "raw").glob("*.dng"))  # nothing of the frame kept
 
 
 # ----- cleaning up -----

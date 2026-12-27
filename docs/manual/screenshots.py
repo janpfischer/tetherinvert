@@ -471,7 +471,8 @@ def main() -> None:
 
         print("The window")
         live_tools = [window.live_page.picture_tool, window.live_page.live_orientation]  # not the focus reading: the badge goes there
-        shot("window", window, [window.rail, window.header.picker, live_tools, window.view, window.strip, window.side, window.log_bar], width=2000)
+        marked = [window.rail, window.header.picker, live_tools, window.view, window.strip, window.side, window.log_bar, window.live_page.camera_row]
+        shot("window", window, marked, width=2000)
         dark(True)
         shot("window-dark", window, width=2000)
         dark(False)

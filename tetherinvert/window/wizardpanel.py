@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (
 )  # fmt: skip
 
 from .. import kinds, wizard as rules
-from ..calibrate import HISTOGRAM_BINS, HISTOGRAM_STOPS, TARGET, Histogram
+from ..calibrate import HISTOGRAM_BINS, HISTOGRAM_STOPS, TARGET, Histogram, shutter_name
 
 CHANNEL_COLOURS = ("#d0504a", "#4ea35a", "#4f74c9")  # sensor channels R, G, B in the histogram: clear on light and dark ground alike
 CEILING_COLOUR = "#d9534f"  # the sensor's ceiling, the red of error messages
@@ -437,7 +437,7 @@ class WizardPanel(QWidget):
         self.colour_prompt.setText(
             f"Shooting {name}…" if wizard.shooting else f"Set your light to <b>{name} only</b>, at full or the setting you noted{setting}, then <b>Shoot</b>."
         )
-        done = [f"{kinds.EXPOSURES[key].name}: {shot['shutter']} s" for key, shot in wizard.colour_shots.items()]
+        done = [f"{kinds.EXPOSURES[key].name}: {shutter_name(shot['shutter'])} s" for key, shot in wizard.colour_shots.items()]
         self.colour_done.setText(("Done: " + ", ".join(done)) if done else "")
         self.colour_problem.setText(wizard.shot_problem)
         self.colour_problem.setVisible(bool(wizard.shot_problem))

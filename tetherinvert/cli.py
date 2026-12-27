@@ -25,7 +25,7 @@ import time
 from pathlib import Path
 
 from . import metadata, paths
-from .calibrate import CalibrationError, Roi, WrongColour
+from .calibrate import CalibrationError, Roi, WrongColour, shutter_name
 from .invert import BASES
 from .kinds import EXPOSURES, KINDS
 from .pixelshift import SIZES
@@ -41,6 +41,7 @@ from .session import (
     clipping,
     delete_frame,
     frame_files,
+    ManualIso,
     open_device,
     render,
     render_roll,
@@ -417,6 +418,8 @@ def run(args: argparse.Namespace) -> int:
     # Every job needs the camera. A Scanlight kind needs the light too; an own light only the
     # camera, and the Scanlight's port is then left alone.
     camera = open_device(rig, "camera")
+    for note in getattr(camera, "notes", []):
+        print(note)
     try:
         if args.command == "calibrate":
             kind = args.kind or ("white" if args.white else "rgb-together" if args.together else "rgb")
@@ -429,6 +432,8 @@ def run(args: argparse.Namespace) -> int:
     scanner = Scanner(light, camera, log=print)
     from .sim import film_removed, set_by_hand
 
+    held = ManualIso(camera, print)  # Auto ISO off for the job, and back on afterwards
+    held.__enter__()
     try:
         if args.command == "calibrate":
             by_hand = {}
@@ -499,6 +504,7 @@ def run(args: argparse.Namespace) -> int:
                 print(f"WARNING: {warning}")
             print(f"frame {paths.label(frame.number)} done in {time.time() - started:.1f} s")
     finally:
+        held.__exit__(None, None, None)
         try:
             light.off()
             light.close()
@@ -572,7 +578,8 @@ def status(rig) -> int:
                 continue
             print(f"camera: {device.model}")
             for key in ("iso", "shutter", "aperture"):
-                print(f"{key + ':':9}{device.get(key) or 'not settable from here'}")
+                value = device.get(key)
+                print(f"{key + ':':9}{(shutter_name(value) if key == 'shutter' else value) if value else 'not settable from here'}")
             print("stills:  " + stills_go_to(device))
         finally:
             device.close()

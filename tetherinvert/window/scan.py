@@ -22,9 +22,11 @@ from PySide6.QtWidgets import (
 )  # fmt: skip
 
 from .. import paths
+from ..calibrate import shutter_name
 from ..kinds import EXPOSURES, KINDS
 from ..session import Preset, Roll, Scanner, free_number, usable_flat
 from . import style
+from .controls import CameraRow
 from .viewer import LIVE, LiveView, OrientationBar
 
 if TYPE_CHECKING:
@@ -33,7 +35,8 @@ if TYPE_CHECKING:
 
 class LivePage(QWidget):
     """The live view and its tools: the two rectangles, which way up the next frames are stored, and
-    the focus. Scan shows it, and Presets while a preset is calibrated."""
+    the focus; under it what the camera is set to (controls.py). Scan shows it, and Presets while a
+    preset is calibrated."""
 
     def __init__(self, view: LiveView) -> None:
         super().__init__()
@@ -67,13 +70,15 @@ class LivePage(QWidget):
         self.live_tools.setMinimumWidth(self.live_tools.minimumSizeHint().width())
         column = QVBoxLayout(self)
         column.setContentsMargins(0, 0, 0, 0)
+        self.camera_row = CameraRow()
         column.addWidget(self.live_tools)
         column.addWidget(self.view, 1)
+        column.addWidget(self.camera_row)
 
 
 class ScanColumn(QWidget):
     """Beside the live view during a session: its flat field first, then the next frame's number, Scan
-    and the button under it, what the camera is set to, the session and its end."""
+    and the button under it, the session and its end."""
 
     def __init__(self) -> None:
         super().__init__()
@@ -134,8 +139,6 @@ class ScanColumn(QWidget):
         countdown_row.addWidget(self.countdown_seconds)
         countdown_row.addStretch(1)
         self.countdown.setToolTip("Scan waits this long before it shoots, so the stand stops shaking from the click. Space or a click cancels.")
-        self.exposure_label = style.label("…")
-        self.exposure_label.setToolTip("What the camera is set to now")
         self.session_label = style.label()
         self.session_label.setTextFormat(Qt.TextFormat.RichText)
         self.end_button = QPushButton("End session")
@@ -158,9 +161,6 @@ class ScanColumn(QWidget):
         column.addWidget(self.scan_button)
         column.addWidget(self.retake_button)
         column.addWidget(self.countdown)
-        column.addSpacing(14)
-        column.addWidget(style.label("Exposure", "heading"))
-        column.addWidget(self.exposure_label)
         column.addSpacing(14)
         column.addWidget(style.label("Session", "heading"))
         column.addWidget(self.session_label)
@@ -205,7 +205,7 @@ class ScanPart:
             lowered = f"<br>LEDs while scanning: {now} (preset: {was}). Lowered because {why}; this keeps the brightest part from clipping."
         shutters = Scanner.session_shutters(roll, preset)
         if shutters != {letter: preset.shutter_for(letter) for letter in shutters}:  # an own light: no LEDs, the shutters instead
-            now = " · ".join(f"{letter} {shutter}" for letter, shutter in shutters.items()).replace("O ", "")
+            now = " · ".join(f"{letter} {shutter_name(shutter)}" for letter, shutter in shutters.items()).replace("O ", "")
             why = "the flat field shows the light is brighter elsewhere in the frame" if usable_flat(roll, preset.kind) else "there is no flat field"
             lowered = f"<br>Shutter while scanning: {now} s, shorter than the preset's, because {why}; this keeps the brightest part from clipping."
         self.scan_page.session_label.setText(f"<b>Session: {preset.name} → {roll.name}</b>, {flat_note}<br>{self._settings_html(preset)}{lowered}")

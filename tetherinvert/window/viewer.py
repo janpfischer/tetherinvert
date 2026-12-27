@@ -363,10 +363,12 @@ class Strip(QListWidget):
 class LiveView(QWidget):
     """Shows the camera's live view and lets the two rectangles be drawn with the mouse. After a
     scan, the new frame sits in a corner (the inset) while the film is advanced; before one, the
-    seconds of a countdown are counted over the middle."""
+    seconds of a countdown are counted over the middle. A double click asks for the camera to
+    magnify there; magnified, the picture is a part of the frame, so no rectangle is drawn on it."""
 
     changed = Signal()
     inset_clicked = Signal(int)
+    magnify_at = Signal(float, float)  # a double click: the point, as fractions of the camera's frame
 
     def __init__(self) -> None:
         super().__init__()
@@ -386,6 +388,7 @@ class LiveView(QWidget):
         self.orientation: dict = dict(orient.UPRIGHT)
         self._camera: Optional[QImage] = None  # as the camera sends it
         self.waiting = "Waiting for the camera…"  # shown while there is no picture
+        self.magnified = False  # the camera shows a part of the frame, magnified
 
     def set_orientation(self, orientation: Optional[dict]) -> None:
         self.orientation = orient.normal(orientation)
@@ -476,6 +479,14 @@ class LiveView(QWidget):
     def reset_focus(self) -> None:
         self._best_focus = 0.0
 
+    def set_magnified(self, magnified: bool) -> None:
+        """Magnified or not: a close-up is far sharper than the whole frame, so focus starts over."""
+        if magnified != self.magnified:
+            self.magnified = magnified
+            self._drag = None
+            self.reset_focus()
+            self.update()
+
     def _area(self) -> QRectF:
         """Where the image sits inside the widget, keeping its proportions."""
         if self.image is None:
@@ -495,7 +506,7 @@ class LiveView(QWidget):
         painter.drawImage(area, self.image)
         for key, colour, label in (("picture", PICTURE_COLOUR, "Picture area"), ("base", BASE_COLOUR, "Film base")):
             rect = self.rects[key]
-            if rect is None or key in self.hidden:
+            if rect is None or key in self.hidden or self.magnified:
                 continue
             x, y, w, h = orient.rect(rect, self.orientation)
             box = QRectF(area.x() + x * area.width(), area.y() + y * area.height(), w * area.width(), h * area.height())
@@ -534,8 +545,18 @@ class LiveView(QWidget):
         if inset is not None and inset.contains(event.position()):
             self.inset_clicked.emit(self.inset[0])
             return
-        if self.image is not None and self.tool not in self.hidden:
+        if self.image is not None and self.tool not in self.hidden and not self.magnified:
             self._drag = self._fraction(event.position())
+
+    def mouseDoubleClickEvent(self, event) -> None:
+        inset = self._inset_area()
+        if self.image is None or (inset is not None and inset.contains(event.position())):
+            return
+        if self._drag is not None:  # the first click began a rectangle: a double click draws none
+            self._drag = None
+        point = self._fraction(event.position())
+        x, y = orient.point_back(point.x(), point.y(), self.orientation)
+        self.magnify_at.emit(x, y)
 
     def mouseMoveEvent(self, event) -> None:
         if self._drag is None:

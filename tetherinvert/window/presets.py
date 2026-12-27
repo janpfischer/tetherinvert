@@ -537,6 +537,7 @@ class PresetsPart:
     def _recalibrate(self) -> None:
         preset = self._preset()
         if preset is not None:
+            self._ask_settings_of(preset)  # from where it was calibrated; changed under the live view if wanted
             self._open_wizard(Wizard.recalibrate(preset), preset.framing_light())
 
     def _open_wizard(self, wizard: Wizard, light: tuple) -> None:
@@ -561,6 +562,12 @@ class PresetsPart:
             panel.load(wizard)
         wizard.camera = self._camera_connected and bool(self._camera)
         wizard.unknown = tuple(key for key in QUESTIONS if not self._camera.get(key)) if wizard.camera else ()
+        showing = wizard.step
+        wizard.fit()
+        if wizard.step is not showing:  # W2 left out while it was shown: on to the rectangle
+            panel.load(wizard)
+            if wizard.step.base_tool:
+                self._go("presets")
         if wizard.step.base_tool and wizard.state == EDITING:
             wizard.rect = self.view.rects["base"]
         taken = None if wizard.fixed or not wizard.name.strip() else self._store.find(wizard.name)

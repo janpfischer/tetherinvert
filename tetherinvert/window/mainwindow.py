@@ -332,6 +332,8 @@ class MainWindow(RollPart, ScanPart, FramesPart, DevelopPart, FinishPart, Preset
         finish.jpeg_box.clicked.connect(lambda checked: self._set_jpeg_option("on", checked))
         finish.jpeg_quality.valueChanged.connect(lambda value: self._set_jpeg_option("quality", value))
         finish.jpeg_edge.activated.connect(lambda index: self._set_jpeg_option("edge", finish.jpeg_edge.itemData(index)))
+        finish.jpeg_strip.clicked.connect(lambda checked: self._set_jpeg_option("strip", checked))
+        finish.folder_button.clicked.connect(self._open_roll_folder)
         finish.roll_button.clicked.connect(self._render_roll)
         finish.clean_button.clicked.connect(self._clean_raws)
         presets = self.presets_page

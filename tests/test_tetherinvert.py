@@ -2011,11 +2011,11 @@ def test_a_roll_that_writes_jpegs_gets_every_print_as_an_srgb_jpeg_with_its_opti
     # Turned on: the print is current, so only its JPEG is written, from the print on disk.
     Roll.open(roll.folder).set_jpeg({"on": True})
     roll = Roll.open(roll.folder)
-    assert roll.jpeg_wanted() == {"quality": 90, "edge": 0} and due(roll, 1) and 1 in development.of_roll(roll).jpeg_due
+    assert roll.jpeg_wanted() == {"quality": 90, "edge": 0, "strip": False} and due(roll, 1) and 1 in development.of_roll(roll).jpeg_due
     stamp = printed.stat().st_mtime_ns
     assert write_prints(roll) == [jpeg] and printed.stat().st_mtime_ns == stamp
     roll = Roll.open(roll.folder)
-    assert roll.frame(1).jpeg == {"quality": 90, "edge": 0} and not due(roll, 1)
+    assert roll.frame(1).jpeg == {"quality": 90, "edge": 0, "strip": False} and not due(roll, 1)
     print_pixels = read(print_path(roll, roll.frame(1)))
     assert np.abs(jpeg_rgb(jpeg).astype(int) - jpegio.pixels(print_pixels, "prophoto")).mean() < 2  # the print, in sRGB
     assert jpeg_rgb(jpeg).shape == print_pixels.shape
@@ -2065,6 +2065,40 @@ def test_a_prints_jpeg_is_retagged_turned_and_deleted_with_its_frame(tmp_path):
     assert jpeg in delete_frame(Roll.open(roll.folder), 1) and not jpeg.exists()
 
 
+def test_a_roll_can_strip_every_bit_of_metadata_from_the_jpegs(tmp_path):
+    from tetherinvert import jpegio
+    from tetherinvert.session import print_path, reorient_frame, retag
+
+    scanner = rig()
+    preset = scanner.calibrate("Gold", BASE)
+    roll = Roll.open(tmp_path / "S")
+    render(roll, scanner.scan(roll, preset))
+    Roll.open(roll.folder).set_metadata({"camera": "Nikon FM2", "film": "Gold 200", "author": "Jan"})
+    Roll.open(roll.folder).set_jpeg({"on": True})
+    write_prints(Roll.open(roll.folder))
+    jpeg = roll.folder / "prints-jpeg" / "S_001.jpg"
+    assert "tetherinvertFilm:Stock" in jpegio.read_xmp(jpeg) and "tetherinvertScan:" in jpegio.read_xmp(jpeg)
+
+    # Stripped: due again, and written without any XMP; the colour profile stays.
+    Roll.open(roll.folder).set_jpeg({"strip": True})
+    printed = print_path(roll, roll.frame(1))
+    stamp = printed.stat().st_mtime_ns
+    assert due(Roll.open(roll.folder), 1) and write_prints(Roll.open(roll.folder)) == [jpeg] and printed.stat().st_mtime_ns == stamp
+    data = jpeg.read_bytes()
+    assert jpegio.read_xmp(jpeg) is None and b"Jan" not in data and b"Nikon" not in data and b"Gold 200" not in data
+    assert b"ICC_PROFILE" in data
+    assert "scan:File" in xmp_of(printed)  # the TIFFs keep everything
+
+    # Retagged and turned, it stays without; the TIFF still gets the new metadata.
+    Roll.open(roll.folder).set_metadata({"film": "Portra 400", "author": "Anna"})
+    assert jpeg not in retag(Roll.open(roll.folder)) and jpegio.read_xmp(jpeg) is None and xmp_of(printed)["film:Stock"] == "Portra 400"
+    assert jpeg in reorient_frame(Roll.open(roll.folder), 1, {"turn": 180, "mirror": False}) and jpegio.read_xmp(jpeg) is None
+
+    # Unstripped: written again, with every field.
+    Roll.open(roll.folder).set_jpeg({"strip": False})
+    assert write_prints(Roll.open(roll.folder)) == [jpeg] and "Anna" in jpegio.read_xmp(jpeg) and "tetherinvertScan:" in jpegio.read_xmp(jpeg)
+
+
 def test_a_jpeg_keeps_greys_grey_and_its_metadata_can_grow(tmp_path):
     from tetherinvert import jpegio
 
@@ -2080,6 +2114,8 @@ def test_a_jpeg_keeps_greys_grey_and_its_metadata_can_grow(tmp_path):
 
 
 def test_the_prints_command_keeps_the_jpeg_options_for_the_roll(tmp_path, capsys):
+    from tetherinvert import jpegio
+
     scanner = rig()
     preset = scanner.calibrate("Gold", BASE)
     roll = Roll.open(tmp_path / "L")
@@ -2087,6 +2123,8 @@ def test_the_prints_command_keeps_the_jpeg_options_for_the_roll(tmp_path, capsys
     assert cli(["prints", str(roll.folder), "--jpeg", "--jpeg-quality", "80", "--jpeg-edge", "100"]) == 0
     assert Roll.open(roll.folder).jpeg == {"on": True, "quality": 80, "edge": 100}
     assert capsys.readouterr().out.split()[-2:] == [str(roll.folder / "prints" / "L_001.tif"), str(roll.folder / "prints-jpeg" / "L_001.jpg")]
+    assert cli(["prints", str(roll.folder), "--jpeg-strip"]) == 0
+    assert Roll.open(roll.folder).jpeg["strip"] is True and jpegio.read_xmp(roll.folder / "prints-jpeg" / "L_001.jpg") is None
     for wrong in (["--jpeg-quality", "0"], ["--jpeg-edge", "8"]):
         with pytest.raises(SystemExit):
             cli(["prints", str(roll.folder), *wrong])

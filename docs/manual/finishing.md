@@ -10,7 +10,7 @@ RAW files are not needed.
 2. **Write contact sheet**.
 3. Its options, **Film rebate** and **Sprocket holes**.
 4. **Edit…** the roll's metadata, shown here as it is in the files.
-5. **The roll's files**: its folder, **Render roll again** and **Delete RAW files…**.
+5. **The roll's files**: its folder, **Open folder**, **Render roll again** and **Delete RAW files…**.
 6. The contact sheet as it will be written, every page.
 
 For a roll not started yet, Finish keeps its panels with every button off, and says why.
@@ -33,11 +33,16 @@ programs and websites expect, and carries the same metadata. Two options sit bes
 - **Long side**: *Full size*, or at most 4096, 3000, 2048 or 1600 px. A smaller print is not
   enlarged.
 
+Below them, **Strip metadata from JPEG** writes the JPEGs without any of the
+[metadata](metadata.md): no author, copyright, camera, lens, dates, keywords, notes, film or scanning
+details. Only the colour profile stays, so the colours still show right. The TIFFs always keep
+everything. Tick it, or untick it, and the JPEGs are due again.
+
 The JPEG options are kept for the roll. Tick the box, or change an option, and the JPEGs are due:
 the line says which frames *need their JPEG written*, and **Print** writes only those JPEGs, from
 the prints already on disk. While the box is off, prints are written without a JPEG. A JPEG left
 from earlier then shows an older print, and is written again once the box is on. From the command
-line: `tetherinvert prints <roll> --jpeg --jpeg-quality 85 --jpeg-edge 3000`.
+line: `tetherinvert prints <roll> --jpeg --jpeg-quality 85 --jpeg-edge 3000 --jpeg-strip`.
 
 <img src="img/finish-2-printed.png" width="692" alt="Prints: 6 / 6, Prints up to date">
 
@@ -65,7 +70,8 @@ every file of the roll. See [Metadata](metadata.md), and for photos already in L
 
 ## The roll's files
 
-- The roll's folder, where everything is.
+- The roll's folder, where everything is. **Open folder** shows it in Finder (Explorer, the file
+  manager).
 - **Render roll again** writes every frame again from its RAW files, with the picture area, crop,
   flat field and file options as they are now: after drawing a better picture area, for example.
   Bases and corrections are kept.

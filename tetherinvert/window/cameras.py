@@ -21,8 +21,8 @@ CAMERAS_PAGE_WIDTH = 900  # px
 LIST_WIDTH = 240  # px
 TEST_QUESTION = (
     "TetherInvert takes a few test shots, up to about 20, and deletes every one. They find out which image quality brings "
-    "the RAW alone, which settings this camera lets be set only after a first shot, and whether it shoots at the ISO it is "
-    "set to. ISO, aperture and shutter are put back afterwards.\n\nThe camera has to be in M. No film or light is needed. "
+    "the RAW alone, which settings this camera lets be set only after a first shot, whether it shoots at the ISO it is "
+    "set to, and whether it shows its live view on its own screen when asked. ISO, aperture and shutter are put back afterwards.\n\nThe camera has to be in M. No film or light is needed. "
     "Test the camera now?"
 )
 

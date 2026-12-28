@@ -386,7 +386,8 @@ def test_a_nikon_and_a_sony_magnify_their_live_view_where_asked_and_every_shot_l
 class FakeZf(FakeCamera):
     """A Nikon Z f as it behaved over the cable: its image-quality names are not what it sends, its
     shutter can be set only after the first shot of a connection, and with Auto ISO on it shoots at
-    an ISO of its own (100 here) while reporting the one it was set to."""
+    an ISO of its own (100 here) while reporting the one it was set to. Its live view goes to its own
+    screen by its control mode, once its live view to the computer is ended."""
 
     SENDS = {"JPEG Fine": ["jpg"], "NEF (Raw)": ["jpg"], "NEF+Fine": ["nef"], "Unknown value 0008": ["jpg", "nef"]}
 
@@ -394,6 +395,12 @@ class FakeZf(FakeCamera):
         gp = self.gp
         gp.values["shutterspeed"], gp.options["shutterspeed"], gp.readonly = "0.0080s", ["0.0080s"], {"shutterspeed"}
         gp.after_first_shot = {"shutterspeed": ["0.0080s", "0.0333s", "0.0769s"]}
+        gp.values |= {"controlmode": "1", "viewfinder": 0}
+        gp.texts |= {"controlmode", "viewfinder"}
+
+    def capture_preview(self):
+        self.gp.values["viewfinder"] = 1  # the camera's live view to the computer started
+        return super().capture_preview()
 
     def get_summary(self):
         return "Manufacturer: Nikon Corporation\nModel: Z f\nDevice Version: V01.10\n"
@@ -425,6 +432,7 @@ def test_a_camera_test_finds_what_a_nikon_z_f_does_and_its_profile_is_applied_on
     from tetherinvert.session import UNTESTED, open_camera
 
     monkeypatch.setattr(module, "WRITE_SETTLE_S", 0.3)
+    monkeypatch.setattr("tetherinvert.profiles.HANDED_S", 0.0)
     monkeypatch.setenv("TETHERINVERT_HOME", str(tmp_path))
     gp = zf_gphoto()
     monkeypatch.setattr(module, "GphotoCamera", lambda: GphotoCamera(gp))
@@ -439,6 +447,7 @@ def test_a_camera_test_finds_what_a_nikon_z_f_does_and_its_profile_is_applied_on
     assert profile.iso_kept is True and profile.auto_iso == "autoiso" and gp.values["autoiso"] == "On"  # put back
     assert gp.values["iso"] == "100" and gp.deleted == gp.shots + len([n for n in said if "0008" in n])  # every file off the body
     assert any("Set only after a first shot: shutter" in line for line in said)
+    assert profile.camera_screen == "controlmode" and gp.values["controlmode"] == "1"  # handed over and back again
     ProfileStore().save(profile)
     assert ProfileStore().get("Z f") == profile and dict(profile.lines())["RAW only"].startswith("NEF+Fine")
 
@@ -450,6 +459,13 @@ def test_a_camera_test_finds_what_a_nikon_z_f_does_and_its_profile_is_applied_on
     assert camera.needs_first_shot() == ["shutter"] and camera.auto_iso_switch == "autoiso"
     assert camera.unlock() and gp.shots == shots + 1 and camera.needs_first_shot() == [] and camera.set("shutter", "0.0333s")
     assert not camera.unlock()  # once per connection
+
+    # Its live view on its own screen, as tested; the next shot takes it back first.
+    assert camera.camera_screen == "controlmode" and camera.preview()
+    assert camera.show_on_camera(True) and camera.on_camera == "controlmode"
+    assert gp.values["controlmode"] == "0" and gp.values["viewfinder"] == 0  # the computer's live view ended first
+    camera.capture(tmp_path / "shot")
+    assert gp.values["controlmode"] == "1" and camera.on_camera is None
 
     gp.values["iso"] = "100"  # a firmware update: tested again, the log suggests
     FakeZf.get_summary = lambda self: "Model: Z f\nDevice Version: V02.00\n"
@@ -475,6 +491,7 @@ def test_a_camera_test_of_a_body_that_needs_nothing(tmp_path, monkeypatch):
 
     profile = test_camera(GphotoCamera(gp), lambda line: None)
     assert profile.raw_only == ("imagequality", "NEF+Fine") and profile.first_shot == () and profile.iso_kept is True and profile.auto_iso is None
+    assert profile.camera_screen is None  # no setting to show its live view on its own screen
     assert gp.shots == 3  # the first shot, and one at each of two ISOs
 
     gp.values["expprogram"] = "A"  # what a body lets be set depends on its mode: refused, and the mode left alone

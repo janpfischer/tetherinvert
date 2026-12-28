@@ -13,7 +13,7 @@ Everything happens in one window. Open it from the app, or with `tetherinvert gu
 | **5** | Strip | *Live*, then every frame of the roll. Click a frame to develop it. |
 | **6** | The step's column | Here Scan's: the next frame's number, *Scan* and the session. Develop has its corrections here. |
 | **7** | Status bar | The last thing that happened, with its time, and **Log**. |
-| **8** | Camera | ISO, aperture and shutter, set from here, how much the live view is magnified, and the camera's battery. See [Under the live view](rig.md#under-the-live-view). |
+| **8** | Camera | ISO, aperture and shutter, set from here, the live view on the camera's own screen, how much the live view is magnified, and the camera's battery. See [Under the live view](rig.md#under-the-live-view). |
 
 The window follows your system's appearance, light or dark:
 
@@ -94,7 +94,7 @@ Show Log Folder** opens the folder: to look back at a session, or to attach a da
 
 **Cameras** in the rail lists every camera model tested, and the connected one while it has not been
 tested. Click one to see what its test found: which image quality brings the RAW alone, what can be set
-from here, what waits for a first shot, whether it shoots at the ISO set. **Test connected camera…**
+from here, what waits for a first shot, whether it shoots at the ISO set, whether it shows its live view on its own screen. **Test connected camera…**
 tests the camera connected now (see [Testing the camera](rig.md#testing-the-camera)), whenever no
 session or calibration runs; **Remove…** forgets a camera's test.
 

@@ -9,6 +9,10 @@ A value picked shows at once, marked "setting…", until the camera confirms it;
 refuses goes back to what it is on, and the log says so. While a session runs or a job is busy
 the row only shows: the preset's ISO and aperture, which every frame of the roll is shot at.
 
+On a camera whose test found it can (profiles.py), the live view handed to the camera's own screen
+and its dials, which a tethered body may keep for "controlled by computer"; meanwhile the boxes only
+show what is set there, and the next scan takes the live view back by itself.
+
 Last in the row, on a camera that can magnify its live view, how much it does (camera.Magnification):
 the whole frame, or one of its steps around the point double-clicked last; the camera's exposure
 mode, in the warning colour when it is not M; and its battery, in the warning colour from LOW_BATTERY
@@ -20,7 +24,7 @@ from __future__ import annotations
 from typing import Optional
 
 from PySide6.QtCore import Signal
-from PySide6.QtWidgets import QComboBox, QHBoxLayout, QWidget
+from PySide6.QtWidgets import QComboBox, QHBoxLayout, QToolButton, QWidget
 
 from ..calibrate import shutter_name, shutter_seconds
 from ..camera import FIXED_ADVICE, MANUAL
@@ -34,6 +38,11 @@ TIPS = {
     "shutter": "Only how bright the live view is: calibration finds the shutter itself",
 }
 LOCKED_TIP = "Set by the preset while a session runs"
+ON_CAMERA_TIP = "The camera shows the live view: set it there"
+SCREEN_TIPS = {
+    False: "Show the live view on the camera's own screen, with its dials working; here it stops until you take it back. A scan takes it back by itself",
+    True: "The camera shows the live view and its dials work: click to show it here again",
+}
 LOW_BATTERY = 20  # %: from here a roll or a calibration may not be finished on this charge
 NOT_REPORTED = {"iso": "The camera does not report its ISO: set it on the camera", "aperture": "The lens does not report its aperture: set it on the lens"}
 
@@ -57,6 +66,7 @@ class CameraRow(QWidget):
 
     asked = Signal(str, str)
     zoom_asked = Signal(object)  # a Magnification, or None for the whole frame
+    screen_asked = Signal(bool)  # the live view on the camera's own screen (True), or back here
 
     def __init__(self) -> None:
         super().__init__()
@@ -76,6 +86,12 @@ class CameraRow(QWidget):
         self.setting = style.label("", "muted", wrap=False)
         row.addWidget(self.setting)
         row.addStretch(1)
+        self.screen_button = QToolButton()
+        self.screen_button.setText("On camera")  # pressed while the camera shows the live view; short, so the window is no wider for it
+        self.screen_button.setCheckable(True)
+        self.screen_button.clicked.connect(self._screen_clicked)
+        row.addWidget(self.screen_button)
+        row.addSpacing(8)
         self.zoom_label = style.label("Magnify", "muted", wrap=False)
         self.zoom = QComboBox()
         self.zoom.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
@@ -83,6 +99,7 @@ class CameraRow(QWidget):
         self.zoom.activated.connect(self._zoom_picked)
         row.addWidget(self.zoom_label)
         row.addWidget(self.zoom)
+        self.screen_button.setFixedHeight(self.zoom.sizeHint().height())  # the row no taller for it: it fits a 600 px screen
         row.addSpacing(8)
         self.mode = style.label("", wrap=False)
         row.addWidget(self.mode)
@@ -125,19 +142,25 @@ class CameraRow(QWidget):
         value = self.zoom.itemData(index)
         self.zoom_asked.emit(next((step for step in self.steps() if step.value == value), None))
 
+    def _screen_clicked(self, checked: bool) -> None:
+        self.screen_asked.emit(checked)
+
     def set_busy(self, busy: bool) -> None:
         """A job holds the camera: no magnifying meanwhile (every shot leaves it anyway)."""
         if busy != self.busy:
             self.busy = busy
             self._fill_zoom()
+            self._fill_screen()
 
     def show_camera(self, camera: dict) -> None:
         """What the hardware thread reported: each setting's value, its `choices`, which are `fixed`,
-        and the live view's `magnifications` and the one it is `magnified` at."""
+        the live view's `magnifications` and the one it is `magnified` at, whether it has a
+        `camera_screen` and is `on_camera`."""
         self._camera = camera
         for key in KEYS:
             self._fill(key)
         self._fill_zoom()
+        self._fill_screen()
         mode = camera.get("mode")
         manual = mode is None or mode.strip().lower() in MANUAL
         self.mode.setText(f"Mode {mode}" if mode else "")
@@ -162,7 +185,18 @@ class CameraRow(QWidget):
         magnified = self._camera.get("magnified")
         self.zoom.setCurrentIndex(max(0, self.zoom.findData(magnified.value if magnified else "")))
         self.zoom.blockSignals(False)
-        self.zoom.setEnabled(bool(steps) and not self.busy)
+        self.zoom.setEnabled(bool(steps) and not self.busy and not self.on_camera())
+
+    def on_camera(self) -> bool:
+        """The live view is on the camera's own screen."""
+        return bool(self._camera.get("on_camera"))
+
+    def _fill_screen(self) -> None:
+        on = self.on_camera()
+        self.screen_button.setVisible(bool(self._camera.get("camera_screen")))
+        self.screen_button.setChecked(on)
+        self.screen_button.setToolTip(SCREEN_TIPS[on])
+        self.screen_button.setEnabled(not self.busy)
 
     def _show_pending(self) -> None:
         self.setting.setText("setting…" if self.pending else "")
@@ -187,7 +221,7 @@ class CameraRow(QWidget):
         box.setCurrentIndex(max(0, box.findData(value)) if value else 0)
         box.blockSignals(False)
         settable = bool(camera) and len(choices) > 1 and not fixed
-        box.setEnabled(settable and not self.locked)
+        box.setEnabled(settable and not self.locked and not self.on_camera())
         if not camera:
             tip = "The camera is not connected"
         elif not value and key in NOT_REPORTED:
@@ -195,7 +229,7 @@ class CameraRow(QWidget):
         elif not settable:
             tip = f"Fixed on the camera. {FIXED_ADVICE}" if key == "shutter" else "Fixed on the camera: set it there"
         else:
-            tip = LOCKED_TIP if self.locked else TIPS[key]
+            tip = LOCKED_TIP if self.locked else ON_CAMERA_TIP if self.on_camera() else TIPS[key]
         box.setToolTip(tip)
 
     def text(self) -> str:

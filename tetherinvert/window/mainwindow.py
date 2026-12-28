@@ -102,6 +102,7 @@ class MainWindow(
     ask_hold = Signal(bool)  # a session runs or a preset is calibrated: the camera's Auto ISO off
     ask_setting = Signal(str, str)  # ISO, aperture or shutter, picked under the live view or put on a preset's
     ask_magnify = Signal(object, float, float)  # the live view magnified (camera.Magnification, or None) around a point
+    ask_on_camera = Signal(bool)  # the live view on the camera's own screen, or back here
     ask_calibrate = Signal(str, str, object, object, object)
     ask_calibrate_colour = Signal(object, str, str)  # own-rgb: roi, kind, the colour the operator has set the light to
     ask_shoot = Signal()  # the prompted shot of an own-rgb flat field or frame
@@ -186,6 +187,8 @@ class MainWindow(
         self.live_page.camera_row.asked.connect(self.ask_setting)
         self.ask_magnify.connect(self._hardware.magnify)
         self.live_page.camera_row.zoom_asked.connect(self._magnify)
+        self.ask_on_camera.connect(self._hardware.show_on_camera)
+        self.live_page.camera_row.screen_asked.connect(self.ask_on_camera)
         self.view.magnify_at.connect(self._magnify_at)
         self.view.pan.connect(self._pan)
         self.ask_calibrate.connect(self._hardware.calibrate)

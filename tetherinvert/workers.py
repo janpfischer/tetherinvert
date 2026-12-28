@@ -69,7 +69,7 @@ class Hardware(QObject):
     frame = Signal(bytes)
     devices = Signal(str, str)
     temperature = Signal(object)  # the Scanlight's LED temperature in °C, None when it has sent none
-    exposure = Signal(dict)  # iso, shutter, aperture as the camera reports them (None where it cannot), their choices, which are fixed, its magnifications
+    exposure = Signal(dict)  # iso, shutter, aperture as the camera reports them (None where it cannot), their choices, which are fixed, its magnifications, its own screen
     setting_done = Signal(str, str, bool)  # a setting asked from the window: (key, value, whether the camera took it)
     message = Signal(str)
     status = Signal(str)  # a passing state, shown and not logged: a pixel-shift set's shots coming in
@@ -223,6 +223,8 @@ class Hardware(QObject):
             report["battery"] = getattr(camera, "battery", lambda: None)()
             report["model"] = getattr(camera, "model", "")
             report["mode"] = getattr(camera, "mode", lambda: None)()
+            report["camera_screen"] = bool(getattr(camera, "camera_screen", None))
+            report["on_camera"] = getattr(camera, "on_camera", None) is not None
             self.exposure.emit(report)
         except Exception:
             pass
@@ -236,6 +238,18 @@ class Hardware(QObject):
         try:
             if not self._camera.magnify(step, (x, y)):
                 self.message.emit("The camera did not magnify its live view.")
+        except Exception as exc:
+            self.failed.emit(str(exc))
+        self._report_exposure()
+
+    @Slot(bool)
+    def show_on_camera(self, on: bool) -> None:
+        """The live view on the camera's own screen, its dials its own again (True); or back here."""
+        if self._camera is None or not hasattr(self._camera, "show_on_camera"):
+            return
+        try:
+            if not self._camera.show_on_camera(on):
+                self.message.emit("The camera did not show its live view on its own screen." if on else "The camera did not give its live view back.")
         except Exception as exc:
             self.failed.emit(str(exc))
         self._report_exposure()
@@ -295,8 +309,8 @@ class Hardware(QObject):
                     self.message.emit(CARD_COPY)
             except Exception:
                 pass
-        if not getattr(camera, "has_live_view", True):
-            return
+        if not getattr(camera, "has_live_view", True) or getattr(camera, "on_camera", None) is not None:
+            return  # none, or on the camera's own screen: asked for here, it would be taken back
         try:
             data = camera.preview()
         except Exception:

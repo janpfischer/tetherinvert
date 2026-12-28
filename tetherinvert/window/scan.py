@@ -529,7 +529,10 @@ class ScanPart:
         self._close_session()
         self._target = None
         self._refresh_next()
-        self._say("Session ended. The roll can be continued: everything about it is in its folder.")
+        handed = bool(self._camera.get("camera_screen")) and not self._camera.get("on_camera")  # as its test found it can
+        if handed:  # nothing to frame here any more: the camera's screen and dials its own again
+            self.ask_on_camera.emit(True)
+        self._say("Session ended. The roll can be continued: everything about it is in its folder." + (" The camera shows its live view itself again." if handed else ""))
         self._update_buttons()
 
     def _update_scan_page(self, now: "Now") -> None:

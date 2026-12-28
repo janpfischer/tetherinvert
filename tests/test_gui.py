@@ -364,6 +364,10 @@ def test_a_whole_session_in_the_window(tmp_path, monkeypatch):
         # Ending the session unlocks the preset; a new one can keep the roll's flat field.
         window.scan_page.end_button.click()
         assert window._session is None and presets.preset_list.isEnabled() and not window.scan_page.scan_button.isEnabled()
+        wait(app, lambda: window.live_page.camera_row.on_camera())  # a camera tested to show its live view itself gets it back
+        assert "shows its live view itself again" in window.log_bar.text()
+        window.live_page.camera_row.screen_button.click()
+        wait(app, lambda: window.view.image is not None)
         window._show(2)  # outside a session a frame cannot be scanned again
         assert window.develop_column.isVisible() and not window.frame_page.rescan_button.isVisible()
         window._show_live()
@@ -2805,6 +2809,43 @@ def test_the_camera_is_set_and_magnified_from_under_the_live_view(tmp_path, monk
         app.processEvents()
 
 
+def test_the_live_view_goes_to_the_cameras_own_screen_and_back(tmp_path, monkeypatch):
+    monkeypatch.setenv("TETHERINVERT_HOME", str(tmp_path / "home"))
+    from tetherinvert.window.devices import ON_CAMERA
+    from tetherinvert.window.mainwindow import MainWindow
+
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow(sim=True)
+    window.show()
+    row = window.live_page.camera_row
+    button = row.screen_button
+    try:
+        wait(app, lambda: window.view.image is not None and "iso" in window._camera)
+        window.rail.buttons["scan"].click()
+        camera = window._hardware._camera
+        assert button.isVisible() and button.text() == "On camera" and not button.isChecked()
+
+        # On the camera: no picture here, the settings only shown, nothing magnified meanwhile.
+        button.click()
+        wait(app, lambda: row.on_camera())
+        assert camera.on_camera and window.view.image is None and window.view.waiting == ON_CAMERA
+        assert button.isChecked()
+        assert not any(box.isEnabled() for box in row.boxes.values()) and not row.zoom.isEnabled()
+        later = time.monotonic() + 0.5
+        wait(app, lambda: time.monotonic() > later)  # the live view's ticks meanwhile ask for no picture, which would take it back
+        assert camera.on_camera and window.view.image is None
+
+        button.click()  # back here
+        wait(app, lambda: window.view.image is not None and not row.on_camera())
+        assert camera.on_camera is None and not button.isChecked() and all(box.isEnabled() for box in row.boxes.values())
+
+        camera.camera_screen = None  # a camera whose test found no way: no button
+        wait(app, lambda: not button.isVisible(), 10)
+    finally:
+        window.close()
+        app.processEvents()
+
+
 def test_the_cameras_page_and_the_log_file(tmp_path, monkeypatch):
     monkeypatch.setenv("TETHERINVERT_HOME", str(tmp_path / "home"))
     from tetherinvert import logfile
@@ -2814,7 +2855,7 @@ def test_the_cameras_page_and_the_log_file(tmp_path, monkeypatch):
     old = logfile.folder() / "2026-01-01.log"  # long before: deleted as the window opens
     old.parent.mkdir(parents=True)
     old.write_text("old\n")
-    ProfileStore().save(CameraProfile("Z f", "V3.00", "2026-12-27 20:49", ("imagequality", "NEF+Fine"), ("shutter",), ("shutter", "iso", "aperture"), True, None))
+    ProfileStore().save(CameraProfile("Z f", "V3.00", "2026-12-27 20:49", ("imagequality", "NEF+Fine"), ("shutter",), ("shutter", "iso", "aperture"), True, None, "controlmode"))
     app = QApplication.instance() or QApplication([])
     window = MainWindow(sim=True)
     monkeypatch.setattr(MainWindow, "_confirm", lambda self, title, text: True)

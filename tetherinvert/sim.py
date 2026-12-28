@@ -261,6 +261,8 @@ class SimCamera:
         self.charge: Optional[int] = 80  # the battery in %, as a body reports it
         self.exposure_mode = "M"  # as the body names it; the operator turns it
         self._zoom_point = (0.5, 0.5)
+        self.camera_screen: Optional[str] = "simulated"  # as if its test found how it shows the live view on its own screen
+        self.on_camera: Optional[str] = None
 
     def open(self) -> None:
         pass
@@ -280,7 +282,14 @@ class SimCamera:
         return [Magnification("640", 100.0, None, 640 / SENSOR[1]), Magnification("320", 200.0, None, 320 / SENSOR[1])]
 
     def magnify(self, step: Optional[Magnification], point: tuple[float, float] = (0.5, 0.5)) -> bool:
-        self.magnified, self._zoom_point = step, point
+        self.magnified, self._zoom_point, self.on_camera = step, point, None
+        return True
+
+    def show_on_camera(self, on: bool, via: Optional[str] = None) -> bool:
+        """Whatever is asked of it next takes the live view back, as GphotoCamera's do."""
+        self.on_camera = (via or self.camera_screen) if on else None
+        if on:
+            self.magnified = None
         return True
 
     def keeps_card_copy(self) -> bool:
@@ -298,7 +307,7 @@ class SimCamera:
     def set(self, key: str, value: str) -> bool:
         if value not in self.choices(key) or value == "Bulb":
             return False
-        self._settings[key] = value
+        self._settings[key], self.on_camera = value, None
         return True
 
     def _film(self, height: int, width: int) -> np.ndarray:
@@ -342,7 +351,7 @@ class SimCamera:
         return sorted((key, value) for key, value in self._settings.items() if self.get(key))
 
     def capture(self, stem: Path, check: bool = True) -> Path:
-        self.magnified = None  # a shot leaves magnification, as GphotoCamera's do
+        self.magnified = self.on_camera = None  # a shot leaves magnification and the camera's screen, as GphotoCamera's do
         if self.pixel_shift and check:  # a whole set came: the real camera refuses it so (camera.py)
             raise CameraError(EXTRA_SHOTS)
         self._advance(stem)
@@ -350,7 +359,7 @@ class SimCamera:
 
     def capture_set(self, stem: Path, shots: int, progress=lambda done, total: None) -> list[Path]:
         """One release with Pixel Shift on: the sensor moved by a pixel between the shots, as OFFSETS has it."""
-        self.magnified = None
+        self.magnified = self.on_camera = None
         if self.pixel_shift != shots:
             raise CameraError(wrong_set(self.pixel_shift or 1, shots))
         self._advance(stem)
@@ -406,6 +415,7 @@ class SimCamera:
         return path
 
     def preview(self) -> Optional[bytes]:
+        self.on_camera = None
         film = self._film(426, 640)
         if self.magnified is not None:  # a window of the sensor-sized film around the point, at its pixels
             whole = self._film(*SENSOR)

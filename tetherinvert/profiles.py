@@ -12,6 +12,10 @@ an ISO of its own while reporting the one it was set to. Only shots tell, so the
    in turn, the ones named like a RAW first.
 3. Whether a shot is taken at the ISO set: two ISOs, read back from the RAW; when not, each Auto ISO
    switch off in turn, until one makes it so.
+4. Whether it shows its live view on its own screen when asked, and gives it back: by each of its
+   settings for it (camera.CAMERA_SCREENS) in turn, a live-view picture here before and after.
+   What its screen then shows only the operator sees; a camera that passes gets the button for it
+   under the live view.
 
 The camera has to be in M (what a body lets be set depends on its mode: a Sony A6700's shutter is
 read-only in A); the test refuses otherwise, and never turns the mode itself. Every file is
@@ -34,6 +38,8 @@ from .paths import home
 FILE = "cameras.json"
 KEYS = ("shutter", "iso", "aperture")
 NAMES = {"shutter": "shutter", "iso": "ISO", "aperture": "aperture"}
+LIVE_WAIT_S = 3.0  # a body starts its live view to the computer again within this
+HANDED_S = 1.0  # how long the live view stays on the camera's screen while it is tested
 
 
 @dataclass(frozen=True)
@@ -46,6 +52,7 @@ class CameraProfile:
     settable: tuple[str, ...]  # of shutter, ISO and aperture, those that can be set from here at all
     iso_kept: Optional[bool]  # a shot is taken at the ISO set (with `auto_iso` off); None: not known
     auto_iso: Optional[str]  # the Auto ISO switch that has to be off for that; None: none has to be
+    camera_screen: Optional[str]  # the setting that shows the live view on its own screen (camera.CAMERA_SCREENS); None: none does
 
     def lines(self) -> list[tuple[str, str]]:
         """The profile as (what, found), for the window and the doctor."""
@@ -63,6 +70,7 @@ class CameraProfile:
             ("Set from here", settable),
             ("Waits for a first shot", first),
             ("Shoots at the ISO set", iso),
+            ("Live view on the camera", f"yes (setting {self.camera_screen}), from the button under the live view" if self.camera_screen else "no: none of its settings hands it over"),
         ]
 
 
@@ -112,6 +120,24 @@ class ProfileStore:
         partial = self.path.with_name(self.path.name + ".part")
         partial.write_text(json.dumps(data, indent=2))
         os.replace(partial, self.path)
+
+
+def live(camera) -> bool:
+    """A live-view picture arrives within LIVE_WAIT_S."""
+    deadline = time.monotonic() + LIVE_WAIT_S
+    while time.monotonic() < deadline:
+        if camera.preview():
+            return True
+        time.sleep(0.2)
+    return False
+
+
+def hands_live_view_over(camera, name: str) -> bool:
+    """Whether the camera takes its live view onto its own screen by setting `name`, and gives it back."""
+    if not live(camera) or not camera.show_on_camera(True, name):
+        return False
+    time.sleep(HANDED_S)
+    return camera.show_on_camera(False, name) and live(camera)
 
 
 def raw_alone(shots) -> bool:
@@ -199,9 +225,15 @@ def test_camera(camera, log: Callable[[str], None] = print) -> CameraProfile:
         elif iso_kept:
             log("It shoots at the ISO set.")
 
+    camera_screen = next((name for name in camera.camera_screens() if hands_live_view_over(camera, name)), None)
+    if camera_screen:
+        log(f"It shows its live view on its own screen when asked ({camera_screen}), and gives it back.")
+    else:
+        log("It does not show its live view on its own screen when asked.")
+
     for key, value in before.items():
         if value and key in settable:
             camera.set(key, value)
     log(f"Camera test done: {shots} shot{'s' if shots != 1 else ''}, every one deleted.")
-    return CameraProfile(camera.model, camera.firmware, time.strftime("%Y-%m-%d %H:%M"), raw_only, first_shot, settable, iso_kept, auto_iso)
+    return CameraProfile(camera.model, camera.firmware, time.strftime("%Y-%m-%d %H:%M"), raw_only, first_shot, settable, iso_kept, auto_iso, camera_screen)
 

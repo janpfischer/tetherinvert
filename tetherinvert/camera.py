@@ -22,6 +22,10 @@ The guards below exist because of how libgphoto2 behaves, not out of caution:
   calibration or session needs it.
 * Magnifying the live view is a different setting per vendor (MAGNIFIERS). Every shot leaves it
   first: a body may refuse to shoot magnified, and a frame is never meant to be a close-up.
+* A tethered body may keep its screen for "controlled by computer" and lock its dials. One whose
+  test found a way (CAMERA_SCREENS) shows its live view on its own screen when asked, its dials its
+  own again, and the computer's live view stops: a body shows it in one place at a time. Whatever
+  the computer asks of the camera next (a live-view picture, a shot, a setting) takes it back first.
 """
 
 from __future__ import annotations
@@ -68,6 +72,12 @@ LIVE_VIEW_WIDTHS = {"QVGA": 320, "VGA": 640, "SVGA": 800, "XGA": 1024, "HD": 128
 NIKON_ZOOM, NIKON_POINT, NIKON_SIZE = "liveviewzoomarea", "changeafarea", "imagesize"
 SONY_MAGNIFIER, SONY_GRID = "focusmagnifier", (640, 480)
 CANON_ZOOM = "eoszoom"
+# How a body shows its live view on its own screen, and how it takes it back: the setting, its value
+# for the camera and its value for the computer. Nikon's control mode (a Z f: "1" shows "controlled
+# by computer" and locks its dials; its live view to the computer is ended first, as tried on it),
+# Canon's camera output (not tried on a body).
+CAMERA_SCREENS = {"controlmode": ("0", "1"), "output": ("TFT", "PC")}
+NIKON_LIVE_VIEW = "viewfinder"
 WRITE_SETTLE_S = 3.0
 CLAIMED = -53  # GP_ERROR_IO_USB_CLAIM: another program holds the camera
 SET_WAIT_S = 20.0  # the longest the next shot of a pixel-shift set is waited for: the camera's delay and interval, the shutter
@@ -202,6 +212,8 @@ class GphotoCamera:
         self.refused: set[str] = set()  # settings the body would not change although it offered the value
         self.magnified: Optional[Magnification] = None  # the live view's magnification now; None: the whole frame
         self._live_width = 0  # of the last live-view picture, which a Nikon's zoom area is measured against
+        self.camera_screen: Optional[str] = None  # the setting its test found to show the live view on its own screen (CAMERA_SCREENS)
+        self.on_camera: Optional[str] = None  # the setting the live view was handed to the camera's screen by; None: it is here
 
     @property
     def has_live_view(self) -> bool:
@@ -226,7 +238,7 @@ class GphotoCamera:
                 raise CameraError(f"could not open the camera (is it in PC Remote mode?): {exc}") from exc
             self._camera = camera
             self._names = {}
-            self.notes, self.refused, self.magnified = [], set(), None
+            self.notes, self.refused, self.magnified, self.on_camera = [], set(), None, None
             self.model, self.firmware = self._read_summary()
             self._can_preview = self._read_preview_ability()
             self._prefer_memory_capture()
@@ -328,9 +340,10 @@ class GphotoCamera:
 
     def apply_profile(self, profile) -> None:
         """What a camera test found (profiles.CameraProfile), as the body opens: the image quality
-        that brings the RAW alone, which settings wait for a first shot, the Auto ISO switch."""
+        that brings the RAW alone, which settings wait for a first shot, the Auto ISO switch, how
+        it shows its live view on its own screen."""
         with self._lock:
-            self.first_shot, self.auto_iso_switch = tuple(profile.first_shot), profile.auto_iso
+            self.first_shot, self.auto_iso_switch, self.camera_screen = tuple(profile.first_shot), profile.auto_iso, profile.camera_screen
             if profile.raw_only:
                 self.notes = [note for note in self.notes if not note.startswith("Image quality: ")]  # said again, as tested
                 name, value = profile.raw_only
@@ -400,6 +413,7 @@ class GphotoCamera:
         gp = self._gp
         with self._lock:
             camera = self._require()
+            self._to_computer()
             self._whole_frame()
             try:
                 for attempt in range(TEST_SHOT_TRIES):
@@ -553,6 +567,7 @@ class GphotoCamera:
 
     def _write(self, name: str, value: str, settle_s: Optional[float] = None) -> bool:
         camera = self._require()
+        self._to_computer()
         settle_s = WRITE_SETTLE_S if settle_s is None else settle_s
         try:
             widget = camera.get_single_config(name)
@@ -616,6 +631,7 @@ class GphotoCamera:
         or show the whole frame again (None). False when the body would not."""
         with self._lock:
             try:
+                self._to_computer()
                 done = self._magnify(step, point)
             except self._gp.GPhoto2Error:
                 done = False
@@ -671,6 +687,38 @@ class GphotoCamera:
                 pass
             self.magnified = None
 
+    # ----- the camera's own screen -----
+
+    def camera_screens(self) -> list[str]:
+        """The settings this body has that may show its live view on its own screen (CAMERA_SCREENS)."""
+        with self._lock:
+            return [name for name in CAMERA_SCREENS if self._has(name)]
+
+    def show_on_camera(self, on: bool, via: Optional[str] = None) -> bool:
+        """The live view on the camera's own screen, its dials its own again (True), or back to the
+        computer (False): by `via`, else by the setting its test found. False when there is none or
+        the body would not."""
+        with self._lock:
+            name = via or self.on_camera or self.camera_screen
+            if name not in CAMERA_SCREENS:
+                return False
+            try:
+                if on:
+                    self._whole_frame()
+                    if name == "controlmode" and self._has(NIKON_LIVE_VIEW) and self._value_of(self._require().get_single_config(NIKON_LIVE_VIEW)):
+                        self._put(NIKON_LIVE_VIEW, 0)
+                done = self._put(name, CAMERA_SCREENS[name][0 if on else 1])
+            except self._gp.GPhoto2Error:
+                done = False
+            if done:
+                self.on_camera = name if on else None
+            return done
+
+    def _to_computer(self) -> None:
+        """Before anything the computer asks of the camera: the live view back from its screen."""
+        if self.on_camera is not None:
+            self.show_on_camera(False)
+
     # ----- stills and live view -----
 
     def capture(self, stem: Path, check: bool = True) -> Path:
@@ -681,6 +729,7 @@ class GphotoCamera:
         gp = self._gp
         with self._lock:
             camera = self._require()
+            self._to_computer()
             self._whole_frame()
             try:
                 added: list[tuple[str, str]] = []
@@ -710,6 +759,7 @@ class GphotoCamera:
         received: list[tuple[str, bytes]] = []
         with self._lock:
             camera = self._require()
+            self._to_computer()
             self._whole_frame()
             try:
                 added: list[tuple[str, str]] = []
@@ -794,6 +844,7 @@ class GphotoCamera:
             return None
         with self._lock:
             try:
+                self._to_computer()
                 frame = self._require().capture_preview()
                 data = bytes(memoryview(frame.get_data_and_size())) or None
             except self._gp.GPhoto2Error:

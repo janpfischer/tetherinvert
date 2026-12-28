@@ -19,6 +19,8 @@ from ..workers import NOT_CONNECTED
 from . import style
 from .viewer import LIVE
 
+ON_CAMERA = "The live view is on the camera's own screen.\nOn camera, below, shows it here again when clicked; so does the next scan."
+
 
 class DevicesPanel(QWidget):
     """A row each; `status`, the chip beside the popover's title, and `note` say whether they are
@@ -115,5 +117,9 @@ class DevicesPart:
             self._say(f"The camera's battery is at {charge} %: charge it or change it before a long calibration or roll.", "warning")
         self._battery_warned = low
         self.view.set_magnified(values.get("magnified") is not None)
+        if values.get("on_camera"):
+            self.view.no_camera(ON_CAMERA)
+        elif self.view.waiting == ON_CAMERA:
+            self.view.waiting = "Waiting for the camera…"
         if (self._calibrating() and not known) or new_camera:
             self._update_buttons()  # W2 now knows what the camera reports

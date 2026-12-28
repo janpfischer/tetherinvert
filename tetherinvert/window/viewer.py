@@ -430,11 +430,12 @@ class LiveView(QWidget):
         height = width * image.height() / max(image.width(), 1)
         return QRectF(self.width() - width - 12, self.height() - height - 12, width, height)
 
-    def no_camera(self) -> None:
-        """The camera is gone: its last picture must not stay up looking live."""
+    def no_camera(self, why: str = "The camera is not connected.") -> None:
+        """The camera is gone, or shows its live view on its own screen: its last picture must not
+        stay up looking live."""
         self._camera = self.image = None
         self.focus = self._best_focus = 0.0
-        self.waiting = "The camera is not connected."
+        self.waiting = why
         self.update()
 
     def picture_around(self, key: str) -> Optional[QImage]:

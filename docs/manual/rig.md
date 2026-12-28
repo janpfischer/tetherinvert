@@ -23,7 +23,9 @@ shutter are put back):
 
 - which image quality brings the RAW alone, judged by what a shot brings;
 - which settings can be set from here, and which only after a first shot;
-- whether the camera shoots at the ISO it is set to, and which Auto ISO switch has to be off for that.
+- whether the camera shoots at the ISO it is set to, and which Auto ISO switch has to be off for that;
+- whether it shows its live view on its own screen when asked, and gives it back (no shot needed):
+  then **On camera** appears under the live view.
 
 **Cameras** in the rail lists every camera tested, with what its test found. From then on, every time that model connects,
 its image quality is set to RAW only as tested, without a shot. A camera that lets a setting be set only
@@ -46,6 +48,12 @@ instead:
   arrow keys, or the arrows at the edges of the live view, move the magnified part by half its width;
   no rectangle is drawn, and every shot shows the whole frame again first. Nikon, Sony and Canon cameras offer it; others show no
   Magnify.
+- **On camera**: on a camera whose test found it can, the live view on the camera's own
+  screen or viewfinder instead of *controlled by computer*, with its dials and buttons working. The
+  window's live view stops meanwhile, since a camera shows it in one place at a time, and the row only
+  shows what is set on the camera. Click **On camera** again to bring it back. Anything TetherInvert asks of
+  the camera first takes it back by itself: a scan, a calibration, magnifying. Nikon cameras
+  (tried on a Z f) and Canon cameras offer it; others show no such button.
 - **Battery**: the camera's charge, as it reports it. From 20 % down it is shown in the warning
   colour and the log says so once: charge or change the battery before a long calibration or roll.
 

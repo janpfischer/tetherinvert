@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1016 704" width="1016" height="704" font-family="-apple-system, BlinkMacSystemFont, 'Helvetica Neue', Helvetica, Arial, sans-serif">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1016 726" width="1016" height="726" font-family="-apple-system, BlinkMacSystemFont, 'Helvetica Neue', Helvetica, Arial, sans-serif">
 <title>TetherInvert keyboard shortcuts</title>
-<rect width="1016" height="704" rx="14" fill="#ffffff"/>
+<rect width="1016" height="726" rx="14" fill="#ffffff"/>
 <text x="28" y="50" font-size="22" font-weight="700" fill="#1a1a1a">TetherInvert keyboard shortcuts</text>
 <text x="358" y="50" font-size="14" fill="#555">Keys do nothing while you type in a text field.</text>
 <rect x="28.0" y="84.0" width="90.0" height="33.7" rx="7" fill="#dbe9f7" stroke="#5b8fc7" stroke-width="2"/>
@@ -139,8 +139,9 @@
 <rect x="300.0" y="315.7" width="58.0" height="58.0" rx="7" fill="#efe4f6" stroke="#9467bd" stroke-width="2"/>
 <text x="308.0" y="337.7" font-size="17" font-weight="700" fill="#1a1a1a" text-anchor="start">C</text>
 <text x="308.0" y="363.7" font-size="10" font-weight="500" fill="#333" text-anchor="start">Compare</text>
-<rect x="364.0" y="315.7" width="58.0" height="58.0" rx="7" fill="#f4f4f2" stroke="#cfcfcb" stroke-width="1.2"/>
-<text x="372.0" y="347.6" font-size="13" font-weight="400" fill="#9a9a96" text-anchor="start">V</text>
+<rect x="364.0" y="315.7" width="58.0" height="58.0" rx="7" fill="#efe4f6" stroke="#9467bd" stroke-width="2"/>
+<text x="372.0" y="337.7" font-size="17" font-weight="700" fill="#1a1a1a" text-anchor="start">V</text>
+<text x="372.0" y="363.7" font-size="10" font-weight="500" fill="#333" text-anchor="start">⌘ Paste</text>
 <rect x="428.0" y="315.7" width="58.0" height="58.0" rx="7" fill="#f4f4f2" stroke="#cfcfcb" stroke-width="1.2"/>
 <text x="436.0" y="347.6" font-size="13" font-weight="400" fill="#9a9a96" text-anchor="start">B</text>
 <rect x="492.0" y="315.7" width="58.0" height="58.0" rx="7" fill="#e3f1dc" stroke="#6aa84f" stroke-width="2"/>
@@ -196,7 +197,8 @@
 <text x="60.0" y="539.7" font-size="13" font-weight="500" fill="#333" text-anchor="start">On the live view</text>
 <text x="28.0" y="573.7" font-size="13" font-weight="400" fill="#444" text-anchor="start">Shift with a key: N turns left · G softer · the key right of T (Y; Z on a German keyboard) less saturation · T tone back · Shift+Q/W/E/R the same as A/S/D/F.</text>
 <text x="28.0" y="595.7" font-size="13" font-weight="400" fill="#444" text-anchor="start">Tab: on the live view, hold it to see the last frame scanned; on a frame, back to the live view.   C: hold to see the frame without its corrections.</text>
-<text x="28.0" y="617.7" font-size="13" font-weight="400" fill="#444" text-anchor="start">esc (or Home) goes back to the live view.   Space scans the next frame in a session.   Hold a correction key to run its value up.</text>
-<text x="28.0" y="639.7" font-size="13" font-weight="400" fill="#444" text-anchor="start">On the live view, double-click to magnify there, and again for the whole frame (or esc); + and − (= and - here) change how much.</text>
-<text x="28.0" y="661.7" font-size="13" font-weight="400" fill="#444" text-anchor="start">Magnified, the arrow keys move the magnified part (held, they keep moving it), as do the arrows at the live view's edges.</text>
+<text x="28.0" y="617.7" font-size="13" font-weight="400" fill="#444" text-anchor="start">⌘C copies the frame's base and corrections, ⌘V pastes them on another frame, ⇧⌘V only the base and the black, grey and white handles.</text>
+<text x="28.0" y="639.7" font-size="13" font-weight="400" fill="#444" text-anchor="start">esc (or Home) goes back to the live view.   Space scans the next frame in a session.   Hold a correction key to run its value up.</text>
+<text x="28.0" y="661.7" font-size="13" font-weight="400" fill="#444" text-anchor="start">On the live view, double-click to magnify there, and again for the whole frame (or esc); + and − (= and - here) change how much.</text>
+<text x="28.0" y="683.7" font-size="13" font-weight="400" fill="#444" text-anchor="start">Magnified, the arrow keys move the magnified part (held, they keep moving it), as do the arrows at the live view's edges.</text>
 </svg>

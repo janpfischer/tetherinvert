@@ -32,7 +32,7 @@ KEYS = {  # the key's name on the drawing: (group, what it does)
     "esc": ("any", "Live view"), "tab": ("any", "Last frame"), "space": ("any", "Scan"),
     "N": ("orient", "Turn"), "M": ("orient", "Mirror"),
     "Y": ("adjust", "Sat"),  # the key right of T, by its place (viewer.saturation_key); Y on this drawing's US layout
-    "H": ("frame", "Hold"), "X": ("frame", "Reset"), "C": ("frame", "Compare"), "L": ("frame", "Metadata"),
+    "H": ("frame", "Hold"), "X": ("frame", "Reset"), "C": ("frame", "Compare"), "V": ("frame", "⌘ Paste"), "L": ("frame", "Metadata"),
     "delete": ("frame", "Delete frame"),
     "←": ("frame", "Frame"), "→": ("frame", "Frame"), "↑": ("frame", "Base"), "↓": ("frame", "Base"),
 }  # fmt: skip
@@ -47,6 +47,7 @@ ROWS = [  # name, width in units, height in units
 NOTES = [
     "Shift with a key: N turns left · G softer · the key right of T (Y; Z on a German keyboard) less saturation · T tone back · Shift+Q/W/E/R the same as A/S/D/F.",
     "Tab: on the live view, hold it to see the last frame scanned; on a frame, back to the live view.   C: hold to see the frame without its corrections.",
+    "⌘C copies the frame's base and corrections, ⌘V pastes them on another frame, ⇧⌘V only the base and the black, grey and white handles.",
     "esc (or Home) goes back to the live view.   Space scans the next frame in a session.   Hold a correction key to run its value up.",
 ]
 

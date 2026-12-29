@@ -1,5 +1,10 @@
-"""The Develop step: a frame shown large as its print will be, its base, its corrections, Hold and
-Match the roll, and the frame's metadata. The prints are written on Finish.
+"""The Develop step: a frame shown large as its print will be, its base, its black, grey and white
+handles (tonescale.py), its corrections, Hold and Match the roll, and the frame's metadata. The
+prints are written on Finish.
+
+The handles stay the base's: the base chosen remains chosen when one is moved, marked with a dot
+(`Segment`), because it still decides the colour balance and where the handles are set from. They
+are dragged under the histogram, or by a tone in the picture (`_hold_tone`).
 
 The corrections are made on the preview and are the truth while the window is open
 (`corrections.Corrections`, no Qt); they go to roll.json `SAVE_MS` after the last key, before the
@@ -11,15 +16,16 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Optional
 
-from PySide6.QtCore import Qt, QTimer, Signal
-from PySide6.QtGui import QKeySequence
+from PySide6.QtCore import QPointF, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QKeySequence, QPainter
 from PySide6.QtWidgets import QButtonGroup, QCheckBox, QComboBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QToolButton, QVBoxLayout, QWidget
 
-from .. import invert, kinds, paths, preview
-from ..corrections import Corrections
+from .. import development, invert, kinds, paths, preview
+from ..corrections import Copied, Corrections
 from ..session import Roll
 from . import style
 from .metaedit import FrameRow
+from .tonescale import ToneScale
 from .viewer import COLOUR_ONLY, KEYS, LIVE, FrameView, Gauge, OrientationBar, saturation_letter
 
 # The bases a frame's print is developed from (invert.BASES): name, short name for buttons, what it does.
@@ -35,6 +41,9 @@ HINTS = {  # both ends of each correction, as on its gauge
 CORRECTIONS = (("d", "D"), ("c", "C"), ("m", "M"), ("y", "Y"), ("grad", "Contrast"), ("sat", "Sat"))  # the keys of invert.edit, as the SP-3000 names them
 NAME_WIDTH = 64  # px: a correction's name and keys, left of its gauge
 SAVE_MS = 400  # corrections go to roll.json this long after the last key, not with every repeat of a held one
+# Which handle a tone in the picture belongs to, by where it lies between the picture's own first and
+# densest tone: the lowest fifth is black's, the highest white's, all between them grey's.
+SHADOWS, HIGHLIGHTS = 0.2, 0.8
 META_SAVE_MS = 1500  # a frame's metadata this long after the last change: typing pauses longer than a held key repeats
 
 
@@ -70,10 +79,32 @@ class FramePage(QWidget):
             column.addWidget(widget, 1 if widget is self.frame_view else 0)
 
 
+class Segment(QPushButton):
+    """A base in the switch; a dot after its name when the frame's handles are not where it has them."""
+
+    def __init__(self, text: str) -> None:
+        super().__init__(text)
+        self.altered = False
+
+    def set_altered(self, altered: bool) -> None:
+        if altered != self.altered:
+            self.altered = altered
+            self.update()
+
+    def paintEvent(self, event) -> None:
+        super().paintEvent(event)
+        if self.altered:
+            painter = QPainter(self)
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(style.tokens().accent))
+            painter.drawEllipse(QPointF(self.width() / 2 + self.fontMetrics().horizontalAdvance(self.text()) / 2 + 9, self.height() / 2), 3, 3)
+
+
 class DevelopColumn(QWidget):
-    """Beside the frame shown: its base, a switch of three; its corrections in the SP-3000's terms, a
+    """Beside the frame shown: its base, a switch of three; its handles under the histogram; its corrections in the SP-3000's terms, a
     row each with its keys (KEYS do the same), its gauge (GAUGES: which way the picture goes) and
-    − value +; its tone; Hold, Match the roll and Give these to all frames. The prints are on Finish:
+    − value +; its tone; Hold, Match the roll, and Copy, Paste and To all frames. The prints are on Finish:
     the rail's count says how many are due."""
 
     step = Signal(str, int)  # key, +1 or -1
@@ -81,6 +112,9 @@ class DevelopColumn(QWidget):
     match = Signal(bool)
     hold = Signal(bool)
     reset = Signal()
+    reset_handles = Signal()
+    copy = Signal()
+    paste = Signal()
     to_all = Signal()
 
     def __init__(self) -> None:
@@ -89,7 +123,7 @@ class DevelopColumn(QWidget):
         column.setContentsMargins(style.COLUMN_MARGIN, 16, style.COLUMN_MARGIN, 16)
         column.setSpacing(8)
 
-        self.base_buttons = {key: QPushButton(short) for key, (_, short, _) in BASE_LABELS.items()}
+        self.base_buttons = {key: Segment(short) for key, (_, short, _) in BASE_LABELS.items()}
         switch = QFrame()
         style.set_role(switch, "switch")
         row = QHBoxLayout(switch)
@@ -99,25 +133,38 @@ class DevelopColumn(QWidget):
         for key, button in self.base_buttons.items():
             button.setCheckable(True)
             style.set_role(button, "segment")
-            button.setToolTip(f"{BASE_LABELS[key][0]}: {BASE_LABELS[key][2]} What this frame's print is developed from (↑ / ↓).")
+            button.setToolTip(f"{BASE_LABELS[key][0]}: {BASE_LABELS[key][2]} What this frame's print is developed from (↑ / ↓). Click it again to put the handles back.")
             bases.addButton(button)
             row.addWidget(button, 1)
-        self.base_note = style.label("", "muted")
-        # As tall as its longest text from the start: grown by it, the column would change its height.
-        heights = []
-        for _, _, what in BASE_LABELS.values():
-            self.base_note.setText(what)
-            heights.append(self.base_note.heightForWidth(style.SIDE_WIDTH - 2 * style.COLUMN_MARGIN))
-        self.base_note.setMinimumHeight(max(heights))
         self.set_base(invert.BASES[0])
         column.addLayout(_heading("Base", "↑ ↓"))
         column.addWidget(switch)
-        column.addWidget(self.base_note)
+        self.tone_scale = ToneScale()
+        self.tone_scale.setToolTip(
+            "Drag black, grey (the midtones) or white: to the right is darker. With Shift: finer. A double-click puts one back.\n"
+            "Or drag a tone in the picture up (lighter) or down (darker)."
+        )
+        column.addWidget(self.tone_scale)
+        self.handle_values: dict[str, QLabel] = {}
+        places = QHBoxLayout()
+        places.setSpacing(5)
+        for name in invert.HANDLES:
+            places.addWidget(style.label(name.title(), "muted", wrap=False))
+            value = self.handle_values[name] = style.label("0", "value", wrap=False)
+            value.setMinimumWidth(value.fontMetrics().horizontalAdvance("+888"))
+            places.addWidget(value)
+        places.addStretch(1)
+        self.handles_button = QToolButton()
+        self.handles_button.setText("Reset")
+        self.handles_button.setToolTip("Put black, grey and white back where the base has them")
+        self.handles_button.clicked.connect(self.reset_handles.emit)
+        places.addWidget(self.handles_button)
+        column.addLayout(places)
 
         _divide(column)
         self.reset_button = QToolButton()
         self.reset_button.setText("Reset  X")
-        self.reset_button.setToolTip("Take this frame's corrections back (X)")
+        self.reset_button.setToolTip("Take this frame's corrections back, black, grey and white included (X)")
         self.reset_button.clicked.connect(self.reset.emit)
         heading = _heading("Corrections")
         heading.addWidget(self.reset_button)
@@ -184,24 +231,35 @@ class DevelopColumn(QWidget):
         # A lambda that takes the state: connected straight to emit, PySide picks clicked() without it
         # (a real click raises "show_edits(bool) needs 1 argument(s), 0 given").
         self.match_box.clicked.connect(lambda checked: self.match.emit(checked))
-        for box, hint in ((self.hold_box, "Frames without their own get these"), (self.match_box, "The same points for every frame")):
-            column.addWidget(box)
-            note = style.label(hint, "muted")
-            note.setContentsMargins(22, 0, 0, 4)
-            column.addWidget(note)
-        self.all_button = QPushButton("Give these to all frames")
-        self.all_button.setToolTip("Give every frame of the roll this frame's corrections")
+        for box, hint in ((self.hold_box, "for frames without their own"), (self.match_box, "same points for every frame")):
+            row = QHBoxLayout()
+            row.addWidget(box)
+            row.addStretch(1)
+            row.addWidget(style.label(hint, "muted", wrap=False))
+            column.addLayout(row)
+        copying = QHBoxLayout()
+        copying.setSpacing(8)
+        self.copy_button, self.paste_button = QPushButton("Copy"), QPushButton("Paste")
+        keys = {name: QKeySequence(which).toString(QKeySequence.SequenceFormat.NativeText) for name, which in (("copy", "Ctrl+C"), ("paste", "Ctrl+V"), ("tones", "Ctrl+Shift+V"))}
+        self.copy_button.setToolTip(f"Copy this frame's base, handles and corrections ({keys['copy']})")
+        self.paste_button.setToolTip(f"Give this frame what was copied, in place of its own ({keys['paste']}); only the base and the handles: {keys['tones']}")
+        self.copy_button.clicked.connect(self.copy.emit)
+        self.paste_button.clicked.connect(self.paste.emit)
+        copying.addWidget(self.copy_button, 1)
+        copying.addWidget(self.paste_button, 1)
+        self.all_button = QPushButton("To all frames…")
+        self.all_button.setToolTip("Give every frame of the roll this frame's corrections; the base too, when black, grey or white was moved")
         self.all_button.clicked.connect(self.to_all.emit)
-        column.addWidget(self.all_button)
+        copying.addWidget(self.all_button, 2)
+        column.addLayout(copying)
         column.addStretch(1)
 
     def set_base(self, base: Optional[str]) -> None:
-        """The frame's base checked and described; None, no frame: none checked."""
+        """The frame's base checked; None, no frame: none checked."""
         self._bases.setExclusive(base is not None)  # an exclusive group keeps one button checked
         for key, button in self.base_buttons.items():
             button.setChecked(key == base)
         self._bases.setExclusive(True)
-        self.base_note.setText(BASE_LABELS[base][2] if base else "")
 
     def show_values(self, adjust: Optional[dict], editable: bool, matched: bool, holding: bool, colour: bool = True) -> None:
         """`colour` False: a black-and-white frame, on which C, M, Y and Sat do nothing. They are
@@ -211,13 +269,20 @@ class DevelopColumn(QWidget):
             label.setText(f"{a[key]:+d}" if a[key] else "0")
             style.set_tone(label, "accent" if a[key] else "")  # a changed value stands out
             self.gauges[key].set_value(a[key])
+        for name, label in self.handle_values.items():
+            label.setText(f"{a[name] / 10:+.0f}" if abs(a[name]) >= 5 else "0")  # in hundredths, as many as can be told apart
+            style.set_tone(label, "accent" if a[name] else "")
+        moved = invert.handles_moved(a)
+        for button in self.base_buttons.values():
+            button.set_altered(moved and editable and button.isChecked())
         self.tone_box.setCurrentIndex(list(invert.TONES).index(a["tone"]))
         self.match_box.setChecked(matched)
         self.hold_box.setChecked(holding)
         if not editable:
             self.set_base(None)
-        for widget in self.findChildren(QToolButton) + [self.tone_box, self.hold_box, self.match_box, self.all_button, *self.base_buttons.values()]:
+        for widget in self.findChildren(QToolButton) + [self.tone_box, self.hold_box, self.match_box, self.all_button, self.copy_button, self.paste_button, self.tone_scale, *self.base_buttons.values()]:
             widget.setEnabled(editable)
+        self.handles_button.setEnabled(editable and moved)
         for key in COLOUR_ONLY:
             for widget in (*self.buttons[key], self.names[key], self.key_labels[key], self.values[key], self.gauges[key]):
                 widget.setEnabled(colour and (editable or not isinstance(widget, QToolButton)))
@@ -266,6 +331,10 @@ class DevelopPart:
 
     def _init_develop(self) -> None:
         self._corrections = Corrections()  # the truth while the window is open; saved soon after a change
+        self._copied: Optional[Copied] = None  # kept from roll to roll
+        self._tones: Optional[development.Tones] = None  # of the frame shown, once its picture has come
+        self._tone: Optional[tuple[str, float, float]] = None  # while a tone is dragged: its handle, its place on the scale, how light it is
+        self._marking = False  # while a handle is dragged: what is cut is coloured
         self._save_timer = QTimer(self)
         self._save_timer.setSingleShot(True)
         self._save_timer.setInterval(SAVE_MS)
@@ -281,10 +350,23 @@ class DevelopPart:
         dev = self._developments.get(number)
         if dev is None or dev.base == base:
             return
-        Roll.open(Path(self._strip_roll)).update_frame(number, develop=base)
+        self._corrections.rebase(number, dev.base, base)
+        self._put_base(number, base)
+
+    def _put_base(self, number: int, base: str) -> None:
+        """The base of the frame shown and its corrections as they are now, stored together: the handles are set from the base."""
+        Roll.open(Path(self._strip_roll)).update_frame(number, develop=base, adjust=self._corrections.of(number))
         self.develop_column.set_base(base)
         self._refresh_strip()  # the roll's developments again, and the strip's thumbnail asked for
         self._ask_picture(number)
+
+    def _click_base(self, base: str) -> None:
+        """A base clicked: the frame's; the one it has already: its handles back."""
+        dev = self._developments.get(self._shown)
+        if dev is not None and dev.base == base:
+            self._reset_handles()
+        else:
+            self._set_base(base)
 
     def _step_base(self, step: int) -> None:
         """The next base to the right (+1) or left (-1), round past the ends."""
@@ -296,7 +378,128 @@ class DevelopPart:
     def _update_develop_column(self) -> None:
         number = self._shown
         colour = kinds.colour(self._kinds.get(number))
-        self.develop_column.show_values(self._corrections.of(number), number != LIVE, self._matched, self._corrections.hold is not None, colour=colour)
+        adjust, column = self._corrections.of(number), self.develop_column
+        column.show_values(adjust, number != LIVE, self._matched, self._corrections.hold is not None, colour=colour)
+        column.paste_button.setEnabled(number != LIVE and self._copied is not None)
+        dev = self._developments.get(number)
+        if dev is not None and dev.points is not None:
+            column.tone_scale.show_handles(invert.handles(dev.base, dev.points, adjust), invert.preset_handles(dev.base, dev.points), invert.first_tone(dev.points))
+        column.tone_scale.show_histogram(self._tones.histogram if self._tones is not None else None)
+        self.frame_view.tones_ready = self._tones is not None and number != LIVE
+
+    # ----- the handles, and a tone dragged in the picture -----
+
+    def _place_handle(self, name: str, place: float) -> None:
+        """A handle put at a place on the density scale."""
+        if self._ready_to_edit():
+            dev = self._developments[self._shown]
+            self._set_edits(self._shown, invert.place_handle(dev.base, dev.points, self._corrections.of(self._shown), name, place))
+
+    def _reset_handles(self, *names: str) -> None:
+        """These handles, or all three, back where the base has them."""
+        if self._ready_to_edit():
+            self._set_edits(self._shown, {**invert.adjustment(self._corrections.of(self._shown)), **dict.fromkeys(names or invert.HANDLES, 0)})
+
+    def _mark_cuts(self, on: bool) -> None:
+        """While a handle is dragged, what is cut to black and to white is coloured."""
+        if on != self._marking:
+            self._marking = on
+            if self._shown != LIVE:
+                self._ask_picture(self._shown)
+
+    def _handles(self) -> invert.Handles:
+        dev = self._developments[self._shown]
+        return invert.handles(dev.base, dev.points, self._corrections.of(self._shown))
+
+    def _handle_of(self, tone: float) -> str:
+        first = invert.first_tone(self._developments[self._shown].points)
+        share = (tone - first) / (1 - first)
+        return "black" if share < SHADOWS else "white" if share > HIGHLIGHTS else "grey"
+
+    def _over_tone(self, spot: Optional[tuple]) -> None:
+        """The pointer over the picture: its tone on the scale, and the handle a drag would move."""
+        tone = self._tones.at(*spot) if spot is not None and self._tones is not None and self._shown in self._developments else None
+        self.develop_column.tone_scale.show_tone(tone, self._handle_of(tone) if tone is not None else None)
+
+    def _hold_tone(self, x: float, y: float) -> None:
+        """A drag begins on a tone: it moves the tone's handle, and the other two stay where they are."""
+        tone = self._tones.at(x, y) if self._tones is not None and self._ready_to_edit() else None
+        if tone is None:
+            return
+        name, at = self._handle_of(tone), self._handles()
+        self._tone = (name, tone, self._lightness(name, tone, at))
+        self.develop_column.tone_scale.show_tone(tone, name)
+        self._mark_cuts(True)
+
+    @staticmethod
+    def _lightness(name: str, tone: float, at: invert.Handles) -> float:
+        """How light the handles make a tone, 0 to 1; for black and white before grey's bend, which they do not move."""
+        light = (tone - at.black) / (at.white - at.black)
+        return float(invert.bend(min(max(light, 0.02), 0.98), at.grey)) if name == "grey" else light
+
+    def _drag_tone(self, up: float) -> None:
+        """The tone goes with the pointer: its handle is put where the tone comes out that much lighter."""
+        if self._tone is None:
+            return
+        name, tone, light = self._tone
+        at = self._handles()
+        light += up
+        if name == "black":
+            light = min(light, 0.95)
+            place = (tone - light * at.white) / (1 - light)
+        elif name == "white":
+            light = max(light, 0.05)
+            place = at.black + (tone - at.black) / light
+        else:
+            light = min(max(light, 0.03), 0.97)
+            here = min(max((tone - at.black) / (at.white - at.black), 0.02), 0.98)
+            c = here * (1 - light) / (light * (1 - here))  # invert.bend, solved for the grey that takes `here` to `light`
+            place = at.black + c / (1 + c) * (at.white - at.black)
+        self._place_handle(name, place)
+        self._tone = (name, tone, self._lightness(name, tone, self._handles()))  # as far as the handle could go
+
+    def _drop_tone(self) -> None:
+        self._tone = None
+        self._mark_cuts(False)
+
+    # ----- from frame to frame -----
+
+    def _copy_frame(self) -> None:
+        number = self._shown
+        dev = self._developments.get(number)
+        if dev is None:
+            return
+        self._copied = Copied(number, dev.base, invert.adjustment(self._corrections.of(number)))
+        self._say(f"Frame {paths.label(number)}: its base and corrections copied.")
+        self._update_develop_column()
+
+    def _paste_frame(self, tones_only: bool = False) -> None:
+        """What was copied, onto the frame shown, in place of its own; `tones_only`: the base and the handles, and its keys' corrections stay."""
+        if self._copied is None:
+            self._say("Nothing copied yet: open the frame to copy from first.")
+            return
+        if not self._ready_to_edit():
+            return
+        number = self._shown
+        self._corrections.set(number, self._copied.onto(self._corrections.of(number), tones_only))
+        self._put_base(number, self._copied.base)
+        what = "black, grey and white" if tones_only else "base and corrections"
+        self._say(f"Frame {paths.label(number)}: the {what} of frame {paths.label(self._copied.number)}.")
+
+    def _carry_base(self, numbers: list[int], base: Optional[str]) -> bool:
+        """Frames that were given another's corrections take its base too when its handles were moved:
+        they are set from it. Without moved handles each keeps its own. True when one changed."""
+        roll, changed = Roll.open(Path(self._strip_roll)), False
+        known = {frame.number: frame.develop or invert.BASES[0] for frame in roll.frames}
+        for number in numbers:
+            if base is not None and invert.handles_moved(self._corrections.of(number)) and known.get(number, base) != base:
+                roll.update_frame(number, develop=base)
+                changed = True
+        return changed
+
+    def _base_of(self, number: Optional[int]) -> Optional[str]:
+        dev = self._developments.get(number)
+        return dev.base if dev is not None else None
 
     def _set_matched(self, on: bool) -> None:
         """Develop the roll with shared points (or each frame with its own): every print changes."""
@@ -352,7 +555,9 @@ class DevelopPart:
         number = self._shown
         if number == LIVE or not self._confirm("Corrections to all frames", f"Give every frame of this roll the corrections of frame {paths.label(number)}?"):
             return
-        self._corrections.to_all(number, self.strip.numbers()[1:])
+        numbers = self.strip.numbers()[1:]
+        self._corrections.to_all(number, numbers)
+        self._carry_base(numbers, self._base_of(number))
         self._save_edits()
 
     def _save_edits(self) -> None:

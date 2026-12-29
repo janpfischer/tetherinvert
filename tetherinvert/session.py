@@ -1182,8 +1182,9 @@ def write_print(roll: Roll, dev: development.Development) -> list[Path]:
     source = paths.tiff(roll, frame.number, "flat")
     a = dev.adjust
     keys = " ".join(f"{key.upper()}{a[key]:+d}" for key in ("d", "c", "m", "y"))
+    moved = "".join(f", {name} {a[name] / 10:+g} %" for name in invert.HANDLES if a[name])
     whose = "points shared across the roll" if roll.matched else "its own points"
-    note = f"TetherInvert print: {source.name} as {dev.base} ({whose}), {keys}, contrast {a['grad']:+d}, saturation {a['sat']:+d}, tone {a['tone']}."
+    note = f"TetherInvert print: {source.name} as {dev.base} ({whose}), {keys}, contrast {a['grad']:+d}, saturation {a['sat']:+d}, tone {a['tone']}{moved}."
     target = print_path(roll, frame)
     made = dev.made_with
     packet = metadata.xmp(roll, frame, "print", made=made)

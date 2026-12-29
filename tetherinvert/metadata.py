@@ -273,6 +273,7 @@ def corrections(made: Optional[dict]) -> str:
     named = [f"{label} {adjust[key]:+d}" for key, label in CORRECTION_NAMES.items() if adjust[key]]
     if adjust["tone"] != invert.NEUTRAL["tone"]:
         named.append(f"Tone {adjust['tone']}")
+    named += [f"{name.title()} {adjust[name] / 10:+g} %" for name in invert.HANDLES if adjust[name]]
     return ", ".join(named) or "none"
 
 

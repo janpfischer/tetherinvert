@@ -18,11 +18,18 @@ Still no contrast curve.
 
 The flat positive is the roll's master: every channel is a straight line of log density with
 headroom at both ends, so the log density comes back from it exactly (`from_flat`). A print is
-developed from it (`base_positive`, then `edit`; development.py): a base (the flat or the converted positive, with or without its
-white point; more can be added to BASES), then the corrections of a Fujifilm Frontier SP-3000's
-keys: density and colour steps, saturation, contrast (the SP-3000's gradation) and tone. A
-density step is an exact shift of each channel's values. With no corrections the print is the
-base; there is no curve of its own.
+developed from it (`base_values`, then `develop`; development.py): a base (the flat or the converted positive, with or without its
+white point; more can be added to BASES), the black and white handles, then the corrections of a
+Fujifilm Frontier SP-3000's keys: density and colour steps, saturation, contrast (the SP-3000's
+gradation) and tone, and last the grey handle. A density step is an exact shift of each channel's
+values. With no corrections the print is the base.
+
+The handles lie on a scale of density: 0 is the film base, 1 the frame's densest tone. Each base
+puts black and white somewhere on it (`preset_handles`), and that is all that tells two bases apart
+but for their colour balance, which Flat takes from the film base and Converted from the picture's
+first tone, channel by channel. Moving a handle moves all channels alike, so it never changes the
+balance. Black and white only stretch the picture evenly; grey, the midtones, bends it between
+them (`bend`): the one curve there is, and only when it is moved.
 """
 
 from __future__ import annotations
@@ -65,7 +72,16 @@ TONES = {
 # by hand per channel in Lightroom) and leaves white at 75 %; "converted white" takes the densest
 # tone up to WHITE_FULL as well.
 BASES = ("flat", "converted", "converted white")
-NEUTRAL = {"d": 0, "c": 0, "m": 0, "y": 0, "grad": 0, "sat": 0, "tone": "standard"}
+_WHITES = {"converted": WHITE_FLAT, "converted white": WHITE_FULL}  # where each puts the densest tone
+# The handles, kept with the corrections as how far each is from where the frame's base has it, in
+# thousandths: black and white on the density scale, grey as a share of the way between them (from
+# the middle). So corrections given to another frame go from that frame's own tones. + is to the right
+# and denser (darker), as with D. They reach as far as the flat scan holds tones: its own black and white.
+HANDLES = {"black": (-1540, 1540), "grey": (-450, 450), "white": (-1540, 1540)}
+HANDLE_UNIT = 0.001
+SCALE = (-LIFT / GAIN, (1 - LIFT) / GAIN)  # -0.154 .. 1.385
+HANDLES_APART = 0.08  # white stays at least this far above black
+NEUTRAL = {"d": 0, "c": 0, "m": 0, "y": 0, "grad": 0, "sat": 0, "tone": "standard", "black": 0, "grey": 0, "white": 0}
 
 
 @dataclass(frozen=True)
@@ -159,52 +175,62 @@ def pool(bounds: Sequence[Bounds]) -> Bounds:
     return Bounds(tuple(float(v) for v in base), tuple(float(v) for v in dense), tuple(float(v) for v in thin))
 
 
-def flat_positive(log_image: np.ndarray, bounds: Bounds) -> np.ndarray:
-    """Stretch, invert and place. Returns uint16, same shape as the input."""
-    channels = log_image.shape[-1] if log_image.ndim == 3 else 1
-    base = np.asarray(bounds.base[:channels], np.float32)
-    dense = np.asarray(bounds.dense[:channels], np.float32)
-    if log_image.ndim == 2:
-        base, dense = base[0], dense[0]
+def _ends(image: np.ndarray, *points: Sequence[float]) -> list:
+    """Points per channel as the image needs them: an array for three channels, a number for one."""
+    if image.ndim == 2:
+        return [np.float32(point[0]) for point in points]
+    return [np.asarray(point[: image.shape[-1]], np.float32) for point in points]
+
+
+def _file(values: np.ndarray) -> np.ndarray:
+    """0..1 floats as uint16, cut at both ends."""
+    return (np.clip(values, 0.0, 1.0) * FULL + 0.5).astype(np.uint16)
+
+
+def flat_values(log_image: np.ndarray, bounds: Bounds) -> np.ndarray:
+    """Stretch, invert and place: 0..1 floats, tones past either end kept (below 0, above 1)."""
+    base, dense = _ends(log_image, bounds.base, bounds.dense)
     value = (log_image - dense) / (base - dense)  # 0 = densest (scene white), 1 = base (scene black)
-    return (np.clip(LIFT + GAIN * (1.0 - value), 0.0, 1.0) * FULL + 0.5).astype(np.uint16)
+    return LIFT + GAIN * (1.0 - value)
 
 
-def converted_positive(log_image: np.ndarray, bounds: Bounds, white: float = WHITE_FLAT) -> np.ndarray:
+def converted_values(log_image: np.ndarray, bounds: Bounds, white: float = WHITE_FLAT) -> np.ndarray:
     """Stretch each channel between the picture's own black and the densest tone, and invert:
     the first tone the picture holds becomes 0, scene white becomes `white`. Linear in between,
-    like the flat positive. Returns uint16, same shape as the input."""
-    channels = log_image.shape[-1] if log_image.ndim == 3 else 1
-    thin = np.asarray(bounds.thin[:channels], np.float32)
-    dense = np.asarray(bounds.dense[:channels], np.float32)
-    if log_image.ndim == 2:
-        thin, dense = thin[0], dense[0]
-    value = (thin - log_image) / (thin - dense)  # 0 = thinnest in the picture (scene black), 1 = densest (scene white)
-    return (np.clip(white * value, 0.0, 1.0) * FULL + 0.5).astype(np.uint16)
+    like the flat positive. Floats, tones past either end kept."""
+    thin, dense = _ends(log_image, bounds.thin, bounds.dense)
+    return white * ((thin - log_image) / (thin - dense))  # 0 = thinnest in the picture (scene black), 1 = densest (scene white)
 
 
-def base_positive(base: str, log_image: np.ndarray, bounds: Bounds) -> np.ndarray:
-    """A base (BASES) as uint16. One place decides, so the screen and the print cannot come to
+def flat_positive(log_image: np.ndarray, bounds: Bounds) -> np.ndarray:
+    """The flat positive as its file has it. Returns uint16, same shape as the input."""
+    return _file(flat_values(log_image, bounds))
+
+
+def base_values(base: str, log_image: np.ndarray, bounds: Bounds) -> np.ndarray:
+    """A base (BASES) as floats, uncut: `develop` cuts it, at its own black and white or where the
+    handles have been moved to. One place decides, so the screen and the print cannot come to
     disagree about which is which."""
     if base == "flat":
-        return flat_positive(log_image, bounds)
-    if base == "converted":
-        return converted_positive(log_image, bounds, WHITE_FLAT)
-    if base == "converted white":
-        return converted_positive(log_image, bounds, WHITE_FULL)
+        return flat_values(log_image, bounds)
+    if base in _WHITES:
+        return converted_values(log_image, bounds, _WHITES[base])
     raise ValueError(f"no base called {base!r}; one of {BASES}")
 
 
 def from_flat(flat: np.ndarray, bounds: Bounds) -> np.ndarray:
     """A flat positive (uint16) written with `bounds`, back to log10 of the linear signal: exact
     within its headroom (15 % past the film base, 38 % past the densest tone)."""
-    channels = flat.shape[-1] if flat.ndim == 3 else 1
-    base = np.asarray(bounds.base[:channels], np.float32)
-    dense = np.asarray(bounds.dense[:channels], np.float32)
-    if flat.ndim == 2:
-        base, dense = base[0], dense[0]
+    base, dense = _ends(flat, bounds.base, bounds.dense)
     value = np.float32(1.0) - (flat.astype(np.float32) * np.float32(1 / FULL) - np.float32(LIFT)) * np.float32(1 / GAIN)
     return dense + value * (base - dense)
+
+
+def as_in_flat(log_image: np.ndarray, bounds: Bounds) -> np.ndarray:
+    """Log density cut where the flat positive written with `bounds` is cut. The preview holds more;
+    without this a handle moved far out would show tones the print, made from the flat file, has not."""
+    base, dense = _ends(log_image, bounds.base, bounds.dense)
+    return np.clip(log_image, base - np.float32(SCALE[1]) * (base - dense), base - np.float32(SCALE[0]) * (base - dense))
 
 
 def clipped_share(image: np.ndarray, rect: Optional[Sequence[float]] = None) -> float:
@@ -219,7 +245,7 @@ def clipped_share(image: np.ndarray, rect: Optional[Sequence[float]] = None) -> 
 def adjustment(adjust: Optional[dict]) -> dict:
     """A frame's corrections, complete and within range. Missing means none."""
     full = {**NEUTRAL, **(adjust or {})}
-    for key, (low, high) in KEYS.items():
+    for key, (low, high) in {**KEYS, **HANDLES}.items():
         full[key] = int(min(max(int(full[key]), low), high))
     if full["tone"] not in TONES:
         full["tone"] = "standard"
@@ -230,6 +256,91 @@ def corrected(adjust: Optional[dict]) -> bool:
     return adjustment(adjust) != NEUTRAL
 
 
+@dataclass(frozen=True)
+class Handles:
+    """Where the handles are: black and white on the density scale, grey as a share of the way from
+    black to white: that tone comes out in the middle."""
+
+    black: float
+    grey: float
+    white: float
+
+    def place(self, name: str) -> float:
+        """A handle's place on the density scale."""
+        return self.black + self.grey * (self.white - self.black) if name == "grey" else getattr(self, name)
+
+
+def first_tone(bounds: Bounds) -> float:
+    """Where the picture's first tone lies on the density scale, the channels' mean."""
+    return sum((b - t) / (b - d) for b, d, t in zip(bounds.base, bounds.dense, bounds.thin or bounds.base, strict=True)) / 3
+
+
+def preset_handles(base: str, bounds: Bounds) -> Handles:
+    """Where a base has black and white; grey in the middle: a straight line."""
+    if base == "flat":
+        return Handles(SCALE[0], 0.5, SCALE[1])
+    first = first_tone(bounds)
+    return Handles(first, 0.5, first + (1 - first) / _WHITES[base])
+
+
+def handles(base: str, bounds: Bounds, adjust: Optional[dict]) -> Handles:
+    """Where a frame's handles are, with its corrections: on the scale and in order, also with
+    corrections made on a frame whose tones lie elsewhere."""
+    a, preset = adjustment(adjust), preset_handles(base, bounds)
+    if not (a["black"] or a["white"]):
+        return Handles(preset.black, 0.5 + a["grey"] * HANDLE_UNIT, preset.white)
+    low, high = min(SCALE[0], preset.black), max(SCALE[1], preset.white)
+    black = min(max(preset.black + a["black"] * HANDLE_UNIT, low), high - HANDLES_APART)
+    white = min(max(preset.white + a["white"] * HANDLE_UNIT, black + HANDLES_APART), high)
+    return Handles(black, 0.5 + a["grey"] * HANDLE_UNIT, white)
+
+
+def place_handle(base: str, bounds: Bounds, adjust: Optional[dict], name: str, position: float) -> dict:
+    """The corrections with one handle put at a place on the density scale, as near as it can go.
+    The other two stay where they are; grey keeps its share of the way when black or white moves."""
+    now, preset = handles(base, bounds, adjust), preset_handles(base, bounds)
+    if name == "grey":
+        offset = (position - now.black) / (now.white - now.black) - 0.5
+    elif name == "black":
+        offset = min(max(position, min(SCALE[0], preset.black)), now.white - HANDLES_APART) - preset.black
+    else:
+        offset = max(min(position, max(SCALE[1], preset.white)), now.black + HANDLES_APART) - preset.white
+    return adjustment({**adjustment(adjust), name: round(offset / HANDLE_UNIT)})
+
+
+def handles_moved(adjust: Optional[dict]) -> bool:
+    return any(adjustment(adjust)[name] for name in HANDLES)
+
+
+def on_scale(values: np.ndarray, base: str, bounds: Bounds) -> np.ndarray:
+    """A base's values (`base_values`) on the density scale."""
+    preset = preset_handles(base, bounds)
+    return np.float32(preset.black) + values * np.float32(preset.white - preset.black)
+
+
+def bend(values: np.ndarray, grey: float) -> np.ndarray:
+    """The midtones: the value `grey` becomes 0.5; 0 and 1 stay exactly where they are. A smooth
+    curve whose slope is finite at both ends (a power would tear the deepest shadows apart)."""
+    c = np.float32(grey / (1 - grey))
+    return values / (values + c * (1 - values))
+
+
+def develop(values: np.ndarray, base: str, bounds: Bounds, adjust: Optional[dict]) -> np.ndarray:
+    """A base (`base_values`) with a frame's corrections: cut at black and white, its own or where
+    the handles are, then the keys (`edit`), then grey. Returns a new array, 0..1.
+
+    A key's step of density stays one when the handles stretch the picture: `k` goes with it."""
+    at, preset = handles(base, bounds, adjust), preset_handles(base, bounds)
+    k, pivot = edit_factors(bounds, base, values.shape[-1] if values.ndim == 3 else 1)
+    if (at.black, at.white) != (preset.black, preset.white):
+        reach = preset.white - preset.black
+        steeper = np.float32(reach / (at.white - at.black))
+        values = (values - np.float32((at.black - preset.black) / reach)) * steeper
+        k = k * steeper
+    values = edit(np.clip(values, 0.0, 1.0), k, pivot, adjust)
+    return bend(values, at.grey) if at.grey != 0.5 else values
+
+
 def edit_factors(bounds: Bounds, base: str, channels: int) -> tuple[np.ndarray, float]:
     """For a base developed with `bounds`: how far one step of log density moves each channel's
     values, and the middle of the base's range (where contrast pivots)."""
@@ -237,20 +348,21 @@ def edit_factors(bounds: Bounds, base: str, channels: int) -> tuple[np.ndarray, 
         k = GAIN / (np.asarray(bounds.base, np.float32) - np.asarray(bounds.dense, np.float32))
         pivot = (LIFT + WHITE_FLAT) / 2
     else:
-        white = WHITE_FULL if base == "converted white" else WHITE_FLAT
+        white = _WHITES[base]
         k = white / (np.asarray(bounds.thin or bounds.base, np.float32) - np.asarray(bounds.dense, np.float32))
         pivot = white / 2
     return k[:channels].astype(np.float32), pivot
 
 
 def edit(values: np.ndarray, k: np.ndarray, pivot: float, adjust: Optional[dict]) -> np.ndarray:
-    """Apply the corrections to a flat or converted positive given as 0..1 floats.
+    """Apply the keys' corrections to a flat or converted positive given as 0..1 floats; the
+    handles are `develop`'s.
 
     + D makes the picture denser (darker); + C, + M, + Y give more of that colour, which is
     less red, green or blue. Returns float32 0..1; unchanged values without corrections.
     """
     a = adjustment(adjust)
-    if not corrected(a):
+    if all(a[key] == NEUTRAL[key] for key in (*KEYS, "tone")):
         return values
     if values.ndim == 3:
         keys = np.array([a["c"], a["m"], a["y"]], np.float32)

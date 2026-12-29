@@ -48,7 +48,7 @@ is the file for your own editing, and the master everything else is made from.
 ## 5. Develop, then print
 
 Each frame is **developed** from its flat scan: a **base** (Flat, Converted, Converted + white) and
-**corrections** (density, colour, contrast, saturation, tone), seen on screen as you make them.
+**corrections** (black, grey and white, density, colour, contrast, saturation, tone), seen on screen as you make them.
 When the roll is done, it is **printed**: every frame at once, into `prints/`. The flat scans stay
 as they are. Prints are always made from the flat scans, never from the RAW files.
 

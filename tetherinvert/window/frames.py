@@ -90,7 +90,7 @@ class FramesPart:
             return
         self._seq += 1
         self._previewer.newest = self._seq  # what is still queued for this view is skipped
-        self.ask_picture.emit(Request(dev, self._seq))
+        self.ask_picture.emit(Request(dev, self._seq, self._marking))
 
     def _ask_thumbnail(self, number: int) -> None:
         """A new thumbnail when the one in the strip shows another development; it stays until the new one arrives."""
@@ -115,6 +115,7 @@ class FramesPart:
             self._thumbs_asked.clear()
             self._rendering.clear()
             self._corrections.clear()
+            self._tones, self._tone, self._marking = None, None, False
             self.view.set_inset(None)
         roll = Roll.open(folder) if folder is not None else None
         self._strip_name = roll.name if roll is not None else ""
@@ -137,7 +138,9 @@ class FramesPart:
             # One tag, the most pressing: a frame being written cannot be printed yet; one to print asks for
             # something, one without its RAW files only cannot be rendered again.
             tag = "rendering" if frame.number in self._rendering else "to print" if due else "" if has_raws(roll, frame) else "RAW deleted"
-            details = " ".join(filter(None, [BASE_LABELS[dev.base][1] if dev.base != invert.BASES[0] else "", summary(dev.adjust)]))
+            moved = invert.handles_moved(dev.adjust)
+            base = BASE_LABELS[dev.base][1] + (" •" if moved else "") if moved or dev.base != invert.BASES[0] else ""
+            details = " ".join(filter(None, [base, summary(dev.adjust)]))
             captions[frame.number] = paths.label(frame.number) + (f" · {tag}" if tag else "") + (f"\n{details}" if details else "")
         self.strip.set_frames(captions)
         self._update_rail()
@@ -178,8 +181,13 @@ class FramesPart:
             return
         if self.frame_page.frame_row.number != number:
             self.frame_page.frame_row.show_frame(number, self._roll_metadata, self._frame_metadata.get(number))
-        if not same and self._corrections.shown(number):  # Hold: the picture asked for below shows them
-            self._save_timer.start()
+        if not same:
+            self._tones, self._tone, self._marking = None, None, False  # the last frame's
+            held = self._base_of(self._corrections.held_from)
+            if self._corrections.shown(number):  # Hold: the picture asked for below shows them
+                self._save_timer.start()
+                if self._carry_base([number], held):
+                    self._refresh_strip()
         self.frame_page.frame_info.setText(f"Frame {paths.label(number)}")
         dev = self._developments.get(number)
         self.frame_page.frame_orientation.show_orientation(dev.orientation if dev else None)
@@ -286,7 +294,7 @@ class FramesPart:
             self.view.set_inset((number, image))
             self._inset_timer.start(INSET_S * 1000)
 
-    def _on_picture(self, request: Request, image: QImage, outline: Optional[tuple]) -> None:
+    def _on_picture(self, request: Request, image: QImage, outline: Optional[tuple], tones: Optional[development.Tones] = None) -> None:
         # Not only the newest: while a key is held a newer one is always asked for before the last
         # arrives, and waiting for the newest would show nothing until the key is let go.
         dev = request.development
@@ -295,9 +303,12 @@ class FramesPart:
             return  # an older picture, another frame, or the strip shows another roll now
         self._shown_seq = request.seq
         self.frame_view.show_image(image, outline=outline, same_frame=True)  # none on a frame cropped to it
+        if tones is not None and tones is not self._tones:
+            self._tones = tones
+            self._update_develop_column()
         if self.frame_view.zoomed:
             self._full_timer.start()  # the picture at 100 % again, once the keys rest
-        parts = [f"Frame {paths.label(dev.number)}", BASE_LABELS[dev.base][0]]
+        parts = [f"Frame {paths.label(dev.number)}", BASE_LABELS[dev.base][0] + (", adjusted" if invert.handles_moved(dev.adjust) else "")]
         parts += ["without its corrections (C held)"] if self._before else []
         parts += ["matched"] if self._matched else []
         self.frame_page.frame_info.setText(" · ".join(parts + ["double-click for 100 %"]))
@@ -371,6 +382,13 @@ class FramesPart:
             return True
         if self._shown == LIVE:
             return super().eventFilter(watched, event)
+        if kind == QEvent.Type.KeyPress and event.modifiers() & Qt.KeyboardModifier.ControlModifier and key in (Qt.Key.Key_C, Qt.Key.Key_V):  # ⌘ on a Mac
+            if not event.isAutoRepeat():
+                if key == Qt.Key.Key_C:
+                    self._copy_frame()
+                else:
+                    self._paste_frame(tones_only=bool(event.modifiers() & Qt.KeyboardModifier.ShiftModifier))
+            return True
         # Held: the frame without its corrections (C for compare). A letter, not \, which a German Mac
         # keyboard has no key for: it types it with Option+Shift+7.
         if key == Qt.Key.Key_C:

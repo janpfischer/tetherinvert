@@ -53,7 +53,8 @@ shadows (black), the midtones (grey) or the highlights (white).
 **On the histogram:** drag a handle. To the **right is darker**, to the left lighter.
 
 - With **Shift** a drag is five times finer.
-- While you drag, what is cut to pure black is shown blue, what is cut to pure white red.
+- While you drag, what is cut to pure black is shown blue, what is cut to pure white red. Untick
+  **Clipping visualisation** under the values to drag without the colours.
 - A **double-click** on a handle puts it back where the base has it (the small tick); **Reset** beside the
   values, or a click on the chosen base, puts back all three. **X** takes back all corrections.
 

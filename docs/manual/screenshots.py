@@ -507,7 +507,7 @@ def main() -> None:
         QTest.mouseMove(picture, middle - QPoint(0, 50))
         QTest.mouseRelease(picture, Qt.MouseButton.LeftButton, pos=middle - QPoint(0, 50))
         settle(1.0)
-        shot("develop-2-handles", window, [bar.base_buttons["converted"], bar.tone_scale], crop=[*bar.base_buttons.values(), bar.tone_scale, bar.handles_button])
+        shot("develop-2-handles", window, [bar.base_buttons["converted"], bar.tone_scale], crop=[*bar.base_buttons.values(), bar.tone_scale, bar.handles_button, bar.clipping_indication_box])
         bar.handles_button.click()
         plain, shift = Qt.KeyboardModifier.NoModifier, Qt.KeyboardModifier.ShiftModifier
         for key, modifier in ((Qt.Key.Key_Q, plain), (Qt.Key.Key_Q, plain), (Qt.Key.Key_D, plain), (Qt.Key.Key_G, shift)):

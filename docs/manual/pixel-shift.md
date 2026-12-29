@@ -26,6 +26,12 @@ one RAW. Calibration, the flat field and everything after the scan work as witho
 
 ## Switch it on
 
+Once per camera model: choose the camera under **Cameras** and tick **This camera has Pixel Shift**. A
+camera does not say over the cable whether it has it, and the camera test cannot find it out. Until
+then **Roll** does not show Pixel shift. The camera need not have been tested, and testing it again keeps the tick.
+
+Then for a roll:
+
 1. In the camera's menu, turn **Pixel shift shooting** on (Nikon: Photo shooting menu): **On
    (series)**, so it stays on, **4** or **16 shots**, the shortest delay and interval.
 2. On **Roll**, under *Camera*, choose **Pixel shift: 4 shots per exposure** or **16 shots per
@@ -59,7 +65,8 @@ checked.
 - The flat positive's description says *each a pixel-shift set of 4 shots* (or 16), and *TetherInvert
   Scan › Pixel shift* says *4 shots per exposure*, in Lightroom's Metadata panel too.
 - Every frame records how it was shot, so a roll can mix frames with and without, and with 4 and 16.
-  A roll continued starts with its own choice; change it on Roll to scan on otherwise.
+  A roll continued starts with its own choice; change it on Roll to scan on otherwise. With a camera
+  Pixel shift is not switched on for, it goes on in single shots, and Roll says so before you start.
 
 On the command line, `--pixel-shift 4`, `16` or `off` on `scan` and `flatfield` sets it for the roll:
 see [Command line](command-line.md).
@@ -69,6 +76,6 @@ see [Command line](command-line.md).
 | Message | What to do |
 |---|---|
 | *The camera sent 1 shot for one release, not 4: its Pixel Shift is off* | Turn Pixel Shift on in the camera's menu, at as many shots, or set Pixel shift off for the roll. |
-| *The camera sent more than one shot for one release* | The camera's Pixel Shift is on, the roll's is not (or you are calibrating). Turn it off in the camera's menu, or choose Pixel shift on Roll. |
+| *The camera sent more than one shot for one release* | The camera's Pixel Shift is on, the roll's is not (or you are calibrating). Turn it off in the camera's menu, or choose Pixel shift on Roll (not shown there: [switch it on](#switch-it-on) for the camera first). |
 | *The camera sent 16 shots for one release, not 4* | The camera and the roll are set to different sets: make them the same. |
 | *The red pixel-shift set moved 3 times in a row* | Something moved while the sets were shot: the stand, the holder, the film, or a light that flickers. If the stand is still and every set is refused, the camera moves its sensor in another order: please [report it](troubleshooting.md#reporting-a-problem) with the camera's model and the shots kept in `~/.tetherinvert/failed/pixel-shift/`. |

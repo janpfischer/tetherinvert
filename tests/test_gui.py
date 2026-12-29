@@ -47,6 +47,11 @@ def wait(app, condition, seconds: float = 120.0) -> None:
         time.sleep(0.01)
 
 
+def wait_for_devices(app, window) -> None:
+    """Scan and a session open only once the camera and the light are there."""
+    wait(app, lambda: window._camera_connected and "Scanlight" in window._light_text, 30)
+
+
 @pytest.fixture(autouse=True)
 def first_frame_skipped(monkeypatch):
     """A new roll's first scan asks which number the film gives the frame; unless a test answers
@@ -593,10 +598,10 @@ def test_without_a_scanlight_a_session_scans_with_an_own_light(tmp_path, monkeyp
         wait(app, lambda: window.view.image is not None and "iso" in window._camera and window._light_text == "none: own light")
         light = window.devices_panel.light_label
         assert light.text() == "not connected" and light.property("tone") == "danger"  # no preset yet: still the warning
-        calibrate_in_the_wizard(app, window, "Own", kind)
-        assert light.text() == "none: own light" and light.property("tone") == ""  # an own light needs none
         window.roll_page.folder_edit.setText(str(tmp_path / "scans"))
         window.roll_page.roll_edit.setText("T")
+        calibrate_in_the_wizard(app, window, "Own", kind)
+        assert light.text() == "none: own light" and light.property("tone") == ""  # an own light needs none
         window.roll_page.start_button.click()
         window.scan_page.flat_button.click()
         wait(app, lambda: not window._flat_pending() and idle())
@@ -614,10 +619,12 @@ def test_a_pixel_shift_session_from_the_roll_page_to_a_merged_frame(tmp_path, mo
     shot of each set, every exposure is a set merged into one RAW, and a roll continued starts with its own choice."""
     monkeypatch.setenv("TETHERINVERT_HOME", str(tmp_path / "home"))
     from tetherinvert.cli import main as cli
+    from tetherinvert.profiles import PixelShiftCameras
     from tetherinvert.window.mainwindow import MainWindow
 
     assert cli(["--sim", "calibrate", "Gold", "--base", ",".join(str(v) for v in sim.BASE_ROI)]) == 0  # single shots, as always
     monkeypatch.setenv("TETHERINVERT_SIM_PIXEL_SHIFT", "4")  # then Pixel Shift on in the camera's menu
+    PixelShiftCameras().set("Simulated Camera", True)
     monkeypatch.setattr(MainWindow, "_confirm", lambda self, title, text: True)
     rolls, roll = tmp_path / "scans", tmp_path / "scans" / "P"
     app = QApplication.instance() or QApplication([])
@@ -661,6 +668,65 @@ def test_a_pixel_shift_session_from_the_roll_page_to_a_merged_frame(tmp_path, mo
             assert again.roll_page.pixel_shift_box.currentData() == 0  # as it was left
         finally:
             again.close()
+    finally:
+        window.close()
+        app.processEvents()
+
+
+def test_pixel_shift_is_offered_only_for_a_camera_it_is_switched_on_for(tmp_path, monkeypatch):
+    """No test finds out whether a camera has Pixel Shift: the operator switches it on under Cameras, per model.
+    Until then Roll does not show it, and a roll scanned with it goes on in single shots and says so."""
+    monkeypatch.setenv("TETHERINVERT_HOME", str(tmp_path / "home"))
+    from tetherinvert.cli import main as cli
+    from tetherinvert.profiles import PixelShiftCameras
+    from tetherinvert.window.devices import NOT_CONNECTED
+    from tetherinvert.window.mainwindow import MainWindow
+
+    assert cli(["--sim", "calibrate", "Gold", "--base", ",".join(str(v) for v in sim.BASE_ROI)]) == 0
+    monkeypatch.setattr(MainWindow, "_confirm", lambda self, title, text: True)
+    rolls = tmp_path / "scans"
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow(sim=True)
+    window.show()
+    idle = lambda: not window._busy and window._pending == 0 and not window._flat_capturing()  # noqa: E731
+    try:
+        wait(app, lambda: window.view.image is not None and "iso" in window._camera)
+        page, cameras = window.roll_page, window.cameras_page
+        window._go("roll")
+        page.folder_edit.setText(str(rolls))
+        window._choose_preset("Gold")
+        page.roll_edit.setText("P")
+        Roll.start(rolls / "P", window._preset(), flatfield=False, pixel_shift=4)  # scanned with it before
+        window._update_buttons()
+        assert not page.camera_part.isVisible() and window._pixel_shift() == 0
+        assert "scanned with Pixel shift, <b>4 shots</b>" in page.start_note.text() and "not switched on for Simulated Camera" in page.start_note.text()
+
+        window.rail.buttons["cameras"].click()
+        assert cameras.pixel_shift_box.isVisible() and not cameras.pixel_shift_box.isChecked()
+        cameras.pixel_shift_box.click()  # never tested, and still switched on
+        assert PixelShiftCameras().models() == ["Simulated Camera"] and cameras.pixel_shift_box.isChecked()
+        window._go("roll")
+        assert page.camera_part.isVisible() and window._pixel_shift() == 4  # the roll's own choice
+        assert "Turn Pixel Shift on in the camera's menu: <b>4 shots</b>" in page.start_note.text()
+        connected = window.devices_panel.camera_label.text()
+        window._on_devices(NOT_CONNECTED, window._light_text)  # the cable out for a moment: nothing changes
+        window._update_buttons()
+        assert page.camera_part.isVisible() and window._pixel_shift() == 4
+        window._on_devices(connected, window._light_text)
+        wait(app, lambda: window._camera.get("model") == "Simulated Camera")
+
+        window.rail.buttons["cameras"].click()
+        cameras.pixel_shift_box.click()
+        window._go("roll")
+        assert PixelShiftCameras().models() == [] and not page.camera_part.isVisible() and window._pixel_shift() == 0
+        page.start_button.click()
+        assert Roll.open(rolls / "P").pixel_shift == 0
+        window._switch_pixel_shift(True)  # in the middle of the session: offered, and still off
+        assert not page.camera_part.isHidden() and window._pixel_shift() == 0
+        page.pixel_shift_box.setCurrentIndex(page.pixel_shift_box.findData(4))
+        window.scan_page.flat_button.click()  # chosen after the start: the flat field is taken with it
+        assert Roll.open(rolls / "P").pixel_shift == 4
+        wait(app, lambda: not window._flat_capturing() and idle())
     finally:
         window.close()
         app.processEvents()
@@ -866,6 +932,7 @@ def test_the_flat_field_step_offers_keep_only_with_a_flat_field_the_preset_can_u
     page, scan = window.roll_page, window.scan_page
     offered = lambda: tuple(button.text() for button in (scan.flat_button, scan.keep_flat_button, scan.without_button) if button.isVisible())  # noqa: E731
     try:
+        wait_for_devices(app, window)
         page.folder_edit.setText(str(rolls))
         window._choose_preset("Gold")
         page.roll_edit.setText("New")
@@ -906,7 +973,7 @@ def test_a_roll_is_continued_from_scan_and_a_new_one_started_on_roll(tmp_path, m
         return light.color if light is not None else None
 
     try:
-        wait(app, lambda: window._hardware._light is not None)
+        wait_for_devices(app, window)
         page.folder_edit.setText(str(rolls))
         page.roll_edit.setText("R")
         window._refresh_strip()
@@ -1125,6 +1192,7 @@ def test_the_strip_runs_under_the_picture_with_a_tag_and_the_corrections(tmp_pat
     window = MainWindow(sim=True)
     window.show()
     try:
+        wait_for_devices(app, window)
         window.roll_page.folder_edit.setText(str(rolls))
         window.roll_page.roll_edit.setText("R")
         window._refresh_strip()
@@ -1205,6 +1273,7 @@ def test_the_roll_picker_over_every_step_switches_the_roll_and_is_held_in_a_sess
         next(action for action in picker.menu().actions() if action.text() == text).trigger()
 
     try:
+        wait_for_devices(app, window)
         page.folder_edit.setText(str(rolls))
         page.roll_edit.setText("R")
         window._refresh_strip()
@@ -1277,6 +1346,7 @@ def test_a_roll_folder_is_one_session_new_continued_or_in_the_way(tmp_path, monk
     app = QApplication.instance() or QApplication([])
     window = MainWindow(sim=True)
     try:
+        wait_for_devices(app, window)
         window.roll_page.folder_edit.setText(str(rolls))
         window._choose_preset("Other")
         window.roll_page.roll_edit.setText("Holiday")
@@ -1474,10 +1544,10 @@ def test_the_handles_are_dragged_on_the_scale_and_in_the_picture_and_carried_to_
     base = lambda number: Roll.open(rolls / "R").frame(number).develop or "flat"  # noqa: E731
     ready = lambda number: wait(app, lambda: window._shown == number and window._tones is not None and window._tones.base == window._developments[number].base, 30)  # noqa: E731
 
-    def drag(widget, start: QPoint, by: QPoint) -> None:
+    def drag(widget, start: QPoint, by: QPoint, marked: bool = True) -> None:
         QTest.mousePress(widget, left, pos=start)
         QTest.mouseMove(widget, start + by)
-        assert window._marking
+        assert window._marking == marked
         QTest.mouseRelease(widget, left, pos=start + by)
         assert not window._marking
 
@@ -1523,6 +1593,20 @@ def test_the_handles_are_dragged_on_the_scale_and_in_the_picture_and_carried_to_
             column.handles_button.click()
         QTest.mouseClick(view, left, pos=on_picture("grey"))
         assert not any(handles().values()) and not window._marking  # a click moves nothing
+
+        # Without Clipping visualisation a drag moves its handle as before, and nothing is coloured. The choice is kept.
+        clipping = column.clipping_indication_box
+        assert clipping.isChecked()
+        clipping.click()
+        for widget, start, by in ((scale, QPoint(round(scale.x_of(scale.handles.place("grey"))), scale.height() - 5), QPoint(-20, 0)), (view, on_picture("grey"), QPoint(0, -30))):
+            drag(widget, start, by, marked=False)
+            assert handles()["grey"] < 0
+            column.handles_button.click()
+        window._remember()
+        clipping.setChecked(True)
+        window._restore()
+        assert not clipping.isChecked()
+        clipping.click()
 
         # The base stays, marked in the line above the picture and the strip; each base keeps its handles.
         drag(view, on_picture("grey"), QPoint(0, -30))
@@ -1626,6 +1710,7 @@ def test_the_gauges_follow_the_corrections_and_colour_is_off_on_black_and_white(
         return True
 
     try:
+        wait_for_devices(app, window)
         open_frame("Colour")
         assert all(gauge.isVisible() and gauge.isEnabled() for gauge in bar.gauges.values())
         for key in (Qt.Key.Key_Q, Qt.Key.Key_Q, Qt.Key.Key_W):  # D +2, C +1
@@ -1698,6 +1783,80 @@ def test_a_lost_camera_clears_the_live_view_and_the_device_labels_and_the_rail_s
         assert panel.temperature_label.text() == "—" and panel.light_label.property("tone") == "danger" and dot() == "danger"
     finally:
         window.close()
+
+
+def test_scan_and_a_session_wait_for_the_devices_the_preset_needs(tmp_path, monkeypatch):
+    """Scan, Start and Continue session need the camera, and the Scanlight for a preset that uses it; an own
+    light's needs the camera alone. A session running keeps Scan open: it is ended there."""
+    monkeypatch.setenv("TETHERINVERT_HOME", str(tmp_path / "home"))
+    from dataclasses import replace
+
+    from tetherinvert.cli import main as cli
+    from tetherinvert.session import NO_LIGHT_LABEL
+    from tetherinvert.window.mainwindow import MainWindow
+    from tetherinvert.workers import NOT_CONNECTED
+
+    rolls, base = tmp_path / "scans", ",".join(str(v) for v in sim.BASE_ROI)
+    assert cli(["--sim", "calibrate", "Gold", "--base", base]) == 0
+    gold = PresetStore().get("Gold")
+    Roll.start(rolls / "R", gold, flatfield=False)
+    assert cli(["--sim", "scan", str(rolls / "R"), "--preset", "Gold"]) == 0
+    Roll.start(rolls / "Own", replace(gold, name="Own", kind="own-colour", light_note=NOTE), flatfield=False)
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow(sim=True)
+    window.show()
+    try:
+        page, scan = window.roll_page, window.rail.buttons["scan"]
+        assert not scan.isEnabled() and not page.start_button.isEnabled()  # nothing connected yet
+        wait(app, lambda: window.view.image is not None and not window._missing_devices())
+        window._hardware.devices.disconnect(window._on_devices)  # from here on, said by the test
+        window._hardware.frame.disconnect(window._on_frame)
+        page.folder_edit.setText(str(rolls))
+        window._choose_preset("Gold")
+        light = window._light_text
+
+        def state(camera: str, lamp: str) -> tuple[bool, bool]:
+            window._on_devices(camera, lamp)
+            assert window.scan_page.continue_button.isEnabled() == page.start_button.isEnabled()
+            return scan.isEnabled(), page.start_button.isEnabled()
+
+        window._pick_roll("R")
+        assert state("Simulated Camera", light) == (True, True) and "Connect" not in page.note.text()
+        assert state(NOT_CONNECTED, light) == (False, False) and page.note.text().endswith("Connect the camera to continue.")
+        assert state("Simulated Camera", NO_LIGHT_LABEL) == (False, False) and page.note.text().endswith("Connect the Scanlight to continue.")
+        assert state(NOT_CONNECTED, NOT_CONNECTED) == (False, False) and scan.toolTip() == "Connect the camera and the Scanlight to scan"
+
+        # No other way to the live view either: Esc, and from a frame the strip, Tab and the arrow.
+        window._show_live()
+        assert window._step == "roll" and "connect the camera and the Scanlight first" in window.log_bar.status.text()
+        window._go("develop")
+        window.strip.setCurrentRow(0)
+        assert window._shown == 1 and window._step == "develop" and window.strip.shown() == 1
+        for key in (Qt.Key.Key_Left, Qt.Key.Key_Tab):
+            QTest.keyClick(window.frame_view, key)
+            assert window._shown == 1 and window._step == "develop"
+        window._go("roll")
+        assert window._step == "roll" and window._shown == LIVE
+
+        window._pick_roll("Own")  # its own preset is an own light's, whatever is chosen for new rolls
+        assert state("Simulated Camera", NO_LIGHT_LABEL) == (True, True)
+        assert window.devices_panel.light_label.property("tone") != "danger"
+        assert state(NOT_CONNECTED, NO_LIGHT_LABEL) == (False, False)
+        window._pick_roll("New")
+        assert state("Simulated Camera", NO_LIGHT_LABEL) == (False, False) and page.note.text().endswith("Connect the Scanlight to start.")
+
+        window._pick_roll("R")
+        assert state("Simulated Camera", light) == (True, True)
+        page.start_button.click()
+        assert state(NOT_CONNECTED, NOT_CONNECTED)[0] and window._step == "scan"  # in the session Scan stays
+        window._go("develop")
+        window._show_live()
+        assert window._step == "scan" and window.scan_page.end_button.isEnabled()
+        window.scan_page.end_button.click()
+        assert not scan.isEnabled() and not window.scan_page.continue_button.isEnabled()
+    finally:
+        window.close()
+        app.processEvents()
 
 
 def test_frames_are_numbered_as_on_the_film_and_any_frame_can_be_rescanned(tmp_path, monkeypatch):
@@ -1904,6 +2063,7 @@ def test_metadata_for_the_roll_and_its_frames_in_the_window(tmp_path, monkeypatc
     idle = lambda: not window._busy and window._pending == 0  # noqa: E731
     page, form = window.roll_page, window.roll_page.metadata_form
     try:
+        wait_for_devices(app, window)
         page.folder_edit.setText(str(rolls))
         page.roll_edit.setText("R")
         window._choose_preset("Gold")
@@ -2257,6 +2417,7 @@ def test_the_rail_opens_every_step_and_the_strip_and_the_keys_agree_with_it(tmp_
     pages = {"roll": window.roll_page, "scan": window.scan_page, "develop": window.frame_page, "finish": window.finish_page, "presets": window.presets_page}
     showing = lambda: [step for step, page in pages.items() if page.isVisible()]  # noqa: E731
     try:
+        wait_for_devices(app, window)
         window.roll_page.folder_edit.setText(str(rolls))
         window.roll_page.roll_edit.setText("R")
         window._refresh_strip()
@@ -2463,6 +2624,7 @@ def test_space_and_esc_keep_their_meaning_with_the_log_open(monkeypatch):
     window = MainWindow(sim=True)
     window.show()
     try:
+        wait_for_devices(app, window)
         window.activateWindow()  # shortcuts fire only in the active window
         window.rail.buttons["finish"].click()
         window._say("Contact sheet written: R_contact.pdf, R_contact.png.")
@@ -2727,7 +2889,7 @@ def test_the_devices_dot_is_grey_where_the_devices_are_not_needed(tmp_path, monk
         window.rail.buttons["finish"].click()
         window._on_devices(NOT_CONNECTED, window._light_text)  # the camera lost on Finish: grey still, the row red
         assert shown() == ("off", "Not needed here") and panel.camera_label.property("tone") == "danger"
-        window.rail.buttons["scan"].click()
+        window.rail.buttons["roll"].click()  # Scan is closed without it
         assert shown() == ("danger", "Camera missing")
     finally:
         window.close()
@@ -2849,7 +3011,7 @@ def test_the_live_view_goes_to_the_cameras_own_screen_and_back(tmp_path, monkeyp
 def test_the_cameras_page_and_the_log_file(tmp_path, monkeypatch):
     monkeypatch.setenv("TETHERINVERT_HOME", str(tmp_path / "home"))
     from tetherinvert import logfile
-    from tetherinvert.profiles import CameraProfile, ProfileStore
+    from tetherinvert.profiles import CameraProfile, PixelShiftCameras, ProfileStore
     from tetherinvert.window.mainwindow import MainWindow
 
     old = logfile.folder() / "2026-01-01.log"  # long before: deleted as the window opens
@@ -2870,11 +3032,17 @@ def test_the_cameras_page_and_the_log_file(tmp_path, monkeypatch):
         assert listed() == ["Z f", "Simulated Camera · connected, not tested"] and page.chosen() == "Simulated Camera"
         assert "Not tested yet" in page.state_label.text() and page.remove_button.isHidden() and page.test_button.isEnabled()
         page.camera_list.setCurrentRow(0)  # the Z f, tested before: what its test found
+        page.pixel_shift_box.click()  # said of the Z f, not of the camera connected
+        assert PixelShiftCameras().models() == ["Z f"] and page.chosen() == "Z f" and not window._has_pixel_shift()
         assert page.name_label.text() == "Z f" and "tested 2026-12-27 20:49" in page.state_label.text()
         found = {what.text(): value.text() for what, value in page.rows}
         assert found["RAW only"].startswith("NEF+Fine") and found["Waits for a first shot"] == "shutter" and found["Firmware"] == "V3.00"
         page.remove_button.click()
-        assert ProfileStore().get("Z f") is None and listed() == ["Simulated Camera · connected, not tested"]
+        assert ProfileStore().get("Z f") is None and listed() == ["Z f · not tested", "Simulated Camera · connected, not tested"]
+        assert page.chosen() == "Z f" and page.pixel_shift_box.isChecked()  # kept apart from its test
+        page.pixel_shift_box.click()
+        assert PixelShiftCameras().models() == [] and listed() == ["Simulated Camera · connected, not tested"]
+        assert page.chosen() == "Simulated Camera" and not page.pixel_shift_box.isChecked()
 
         page.test_button.click()  # the simulator is no camera to test
         wait(app, lambda: not window._camera_testing)

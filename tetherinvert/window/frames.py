@@ -170,7 +170,7 @@ class FramesPart:
             self._developing = number
             self._set_step("develop")  # a frame is looked at in Develop
         elif self._step == "develop":
-            self._set_step("scan")  # the live view is Scan's
+            self._set_step("scan" if self._scan_open() else "develop")  # the live view is Scan's
         if not live and self._target is not None:
             # A rescan waits on the live view only: with a frame shown, Scan (and Space) would
             # otherwise replace a frame other than the one looked at.
@@ -200,11 +200,25 @@ class FramesPart:
             self._ask_picture(number)
         self._update_develop_column()
 
+    def _look_at(self, number: int) -> None:
+        """What the operator picks in the strip or steps to with a key: a frame, or the live view, which
+        is not left for while Scan is closed."""
+        if number == LIVE and self._shown != LIVE and not self._scan_open():
+            self.strip.blockSignals(True)
+            self.strip.select(self._shown)
+            self.strip.blockSignals(False)
+            self.log_bar.show(f"No live view: connect {self._connect_first()} first.")
+            return
+        self._show(number)
+
     def _show_live(self) -> None:
         """Esc, Home: the live view, on Scan; with the calibration wizard open, which has it, Presets stays.
         On the live view magnified, first the whole frame again."""
         if self._shown == LIVE and self.view.isVisible() and self._camera.get("magnified"):
             self._magnify(None)
+            return
+        if not self._scan_open() and self._step != "scan" and not (self._step == "presets" and self._calibrating()):
+            self.log_bar.show(f"No live view: connect {self._connect_first()} first.")
             return
         self._show(LIVE)
         if self._step != "scan" and not (self._step == "presets" and self._calibrating()):
@@ -413,7 +427,7 @@ class FramesPart:
             if kind == QEvent.Type.KeyPress and not event.isAutoRepeat() and not self._typing():
                 if self._shown != LIVE:
                     self._tab_down = True
-                    self._show(LIVE)
+                    self._look_at(LIVE)
                     return True
                 if self._last is not None:
                     self._tab_down = True
@@ -462,7 +476,7 @@ class FramesPart:
         if key in (Qt.Key.Key_Left, Qt.Key.Key_Right):  # through the strip, wherever the keyboard focus is
             numbers = self.strip.numbers()
             step = -1 if key == Qt.Key.Key_Left else 1
-            self._show(numbers[min(max(numbers.index(self._shown) + step, 0), len(numbers) - 1)])
+            self._look_at(numbers[min(max(numbers.index(self._shown) + step, 0), len(numbers) - 1)])
             return True
         shift = bool(event.modifiers() & Qt.KeyboardModifier.ShiftModifier)
         if key in KEYS or saturation_key(event):  # held keys repeat: that is how a value is run up quickly

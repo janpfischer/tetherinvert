@@ -60,7 +60,7 @@ from .helpmenu import HelpPart
 from .lightroompanel import LightroomPanel, LightroomPart
 from .log import LogBar, LogPart
 from .presets import PresetsPage, PresetsPart, WizardColumn
-from .rail import Popover, Rail
+from .rail import TIPS, Popover, Rail
 from .roll import RollHeader, RollPage, RollPart
 from .scan import LivePage, ScanColumn, ScanPart
 from .scrolling import Column, Scroll
@@ -334,7 +334,7 @@ class MainWindow(
         self.view.inset_clicked.connect(self._show)
         for bar in (self.live_page.live_orientation, self.frame_page.frame_orientation):
             bar.change.connect(self._orient)
-        self.strip.currentRowChanged.connect(lambda _row: self._show(self.strip.shown()))
+        self.strip.currentRowChanged.connect(lambda _row: self._look_at(self.strip.shown()))
         frame = self.frame_page
         self.frame_view.wants_full.connect(self._want_full)
         self.frame_view.tone_over.connect(self._over_tone)
@@ -405,6 +405,7 @@ class MainWindow(
         saved = str(s.value("pixel_shift", "0"))
         self._set_pixel_shift(int(saved) if saved.isdigit() else 0)
         self.scan_page.countdown_box.setChecked(s.value("countdown", "false") == "true")
+        self.develop_column.clipping_indication_box.setChecked(s.value("clipping", "true") == "true")
         self.scan_page.countdown_seconds.setValue(int(s.value("countdown_seconds", 3)))
         self.lightroom_panel.lightroom_scans.setChecked(s.value("lightroom_scans", "true") == "true")
         self.lightroom_panel.lightroom_prints.setChecked(s.value("lightroom_prints", "true") == "true")
@@ -424,7 +425,8 @@ class MainWindow(
         s.setValue("negative", "true" if roll.negative_box.isChecked() else "false")
         s.setValue("crop", "true" if roll.crop_box.isChecked() else "false")
         s.setValue("compare", "true" if roll.compare_box.isChecked() else "false")
-        s.setValue("pixel_shift", self._pixel_shift())
+        s.setValue("pixel_shift", self.roll_page.pixel_shift_box.currentData())  # as chosen, offered now or not
+        s.setValue("clipping", "true" if self.develop_column.clipping_indication_box.isChecked() else "false")
         s.setValue("countdown", "true" if self.scan_page.countdown_box.isChecked() else "false")
         s.setValue("countdown_seconds", self.scan_page.countdown_seconds.value())
         s.setValue("lightroom_scans", "true" if self.lightroom_panel.lightroom_scans.isChecked() else "false")
@@ -481,9 +483,11 @@ class MainWindow(
         self._popovers[name].show_beside(self.rail.buttons[name])
 
     def _update_rail(self) -> None:
-        """The counts on the rail: frames scanned on Scan, frames to print on Develop."""
+        """The counts on the rail: frames scanned on Scan, frames to print on Develop; and Scan open or not."""
         count = len(self.strip.numbers()) - 1
         self.rail.buttons["scan"].set_badge(str(count) if count else "")
+        self.rail.buttons["scan"].setEnabled(self._scan_open())
+        self.rail.buttons["scan"].setToolTip(TIPS["scan"] if self._scan_open() else f"Connect {self._connect_first()} to scan")
         self.rail.buttons["develop"].set_badge(str(self._due) if self._due else "", accent=True)
 
     def _update_buttons(self) -> None:
@@ -512,7 +516,7 @@ class MainWindow(
         self._update_lightroom(now)
         self._update_presets_page(now)
         self._update_develop_column()  # which the corrections also update as they are made
-        self._update_devices()
+        self._show_light()  # which another roll's preset may not need
         self._update_help(now)
         self._update_cameras_page(now)
         self._update_rail()

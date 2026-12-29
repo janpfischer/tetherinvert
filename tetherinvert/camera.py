@@ -83,7 +83,7 @@ CLAIMED = -53  # GP_ERROR_IO_USB_CLAIM: another program holds the camera
 SET_WAIT_S = 20.0  # the longest the next shot of a pixel-shift set is waited for: the camera's delay and interval, the shutter
 EXTRA_SHOTS = (
     "The camera sent more than one shot for one release: its Pixel Shift is on. Turn it off in the camera's menu, "
-    "or switch Pixel shift on for the roll."
+    "or choose Pixel shift for the roll (Roll offers it once it is switched on for this camera under Cameras)."
 )
 
 

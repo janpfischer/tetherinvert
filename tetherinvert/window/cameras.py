@@ -4,6 +4,8 @@ connected.
 A test takes shots, so it runs on the hardware thread like any job, and only while nothing else
 does: not during a session or a calibration, which set the camera themselves. The connected camera
 is listed too while it has not been tested, so the way to test it is where it is.
+
+What no test can find out the operator says here: whether the camera has Pixel Shift. Roll offers it only then.
 """
 
 from __future__ import annotations
@@ -12,9 +14,9 @@ from html import escape
 from typing import Optional
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QGridLayout, QHBoxLayout, QListWidget, QListWidgetItem, QPushButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QCheckBox, QGridLayout, QHBoxLayout, QListWidget, QListWidgetItem, QPushButton, QVBoxLayout, QWidget
 
-from ..profiles import ProfileStore
+from ..profiles import PixelShiftCameras, ProfileStore
 from . import style
 
 CAMERAS_PAGE_WIDTH = 900  # px
@@ -64,6 +66,15 @@ class CamerasPage(QWidget):
         self.grid.setVerticalSpacing(6)
         self.grid.setColumnStretch(1, 1)
         inside.addLayout(self.grid)
+        self.pixel_shift_box = QCheckBox("This camera has Pixel Shift")
+        self.pixel_shift_box.setToolTip("Kept for this camera model, tested or not")
+        self.pixel_shift_note = style.label(
+            "A camera does not say so over the cable, and no test can find it out. Switched on, Roll offers Pixel shift while this camera is connected.",
+            "muted",
+        )
+        inside.addSpacing(6)
+        inside.addWidget(self.pixel_shift_box)
+        inside.addWidget(self.pixel_shift_note)
         inside.addStretch(1)
         self.rows: list[tuple] = []
 
@@ -81,9 +92,9 @@ class CamerasPage(QWidget):
         return item.data(Qt.ItemDataRole.UserRole) if item is not None else None
 
     def show_cameras(self, connected: str) -> None:
-        """The tested models, and the connected one; the choice kept, else the connected one."""
+        """The tested models, those with Pixel Shift, and the connected one; the choice kept, else the connected one."""
         store = ProfileStore()
-        models = store.models()
+        models = sorted({*store.models(), *PixelShiftCameras().models()}, key=str.lower)
         if connected and connected not in models:
             models.append(connected)
         was = self.chosen()
@@ -111,6 +122,11 @@ class CamerasPage(QWidget):
         profile = ProfileStore().get(model) if model else None
         self.name_label.setText(model or "No camera yet")
         self.remove_button.setVisible(profile is not None)
+        for widget in (self.pixel_shift_box, self.pixel_shift_note):
+            widget.setVisible(model is not None)
+        self.pixel_shift_box.blockSignals(True)  # shown, not chosen
+        self.pixel_shift_box.setChecked(model in PixelShiftCameras().models())
+        self.pixel_shift_box.blockSignals(False)
         if model is None:
             self.state_label.setText("Connect a camera, put it in M, then Test connected camera…")
             return
@@ -130,15 +146,28 @@ class CamerasPart:
 
     def _init_cameras(self) -> None:
         self._camera_testing = False  # asked of the hardware thread, not over yet
+        self._last_model = ""  # the camera connected last: what Roll offers stays while it is briefly gone
 
     def _connect_cameras(self) -> None:
         page = self.cameras_page
         page.test_button.clicked.connect(lambda _checked=False: self._test_camera())
         page.remove_button.clicked.connect(lambda _checked=False: self._remove_camera())
+        page.pixel_shift_box.toggled.connect(self._switch_pixel_shift)
         page.camera_list.currentItemChanged.connect(lambda *_: page.show_chosen(self._connected_model()))
 
     def _connected_model(self) -> str:
         return self._camera.get("model", "") if self._camera_connected else ""
+
+    def _has_pixel_shift(self) -> bool:
+        """The camera connected (or last connected) is one the operator said has Pixel Shift."""
+        return bool(self._last_model) and self._last_model in PixelShiftCameras().models()
+
+    def _switch_pixel_shift(self, on: bool) -> None:
+        model = self.cameras_page.chosen()
+        if model:
+            PixelShiftCameras().set(model, on)
+            self._say(f"Pixel shift is {'offered on Roll' if on else 'not offered on Roll any more'} for {model}.")
+            self._update_buttons()
 
     def _update_cameras_page(self, now) -> None:
         page = self.cameras_page

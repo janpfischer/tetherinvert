@@ -35,6 +35,10 @@ that setting under the live view.
 A camera that has not been tested is left as it is; the log says so once. After a firmware update the
 log suggests testing again. The profiles are kept in `~/.tetherinvert/cameras.json`.
 
+Currently the camera test can not detect if a camera supports pixel shift. If yours has it, tick **This camera has Pixel
+Shift** there: **Roll** then offers [Pixel shift](pixel-shift.md) whenever that model is connected. It is kept
+apart from the test, in `~/.tetherinvert/pixel-shift.json`.
+
 ### Under the live view
 
 Many cameras lock their own controls while they are tethered. The row under the live view sets them

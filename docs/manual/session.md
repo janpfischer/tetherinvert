@@ -44,9 +44,12 @@ contact sheet. A new roll's fields are kept until its session starts, and writte
 
 The window opens **Scan**. Nothing is shot yet.
 
-Under *Camera*, **Pixel shift** is for a camera that can move its sensor between shots: with 4 shots
-every pixel gets its own red, green and blue, with 16 also twice the pixels each way. See
-[Pixel shift](pixel-shift.md).
+The button, and **Scan** in the rail, wait for the camera, and for the Scanlight if the preset uses it; the
+line above the button says what to connect. A preset for your own light needs only the camera.
+
+For a camera that can move its sensor between shots, *Camera* offers **Pixel shift**: with 4 shots
+every pixel gets its own red, green and blue, with 16 also twice the pixels each way. It is shown once
+you have switched it on for the camera under **Cameras**. See [Pixel shift](pixel-shift.md).
 
 ## 4. The flat field
 

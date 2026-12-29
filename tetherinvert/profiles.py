@@ -21,6 +21,9 @@ The camera has to be in M (what a body lets be set depends on its mode: a Sony A
 read-only in A); the test refuses otherwise, and never turns the mode itself. Every file is
 deleted; ISO, aperture and shutter are put back, the image quality is left on the one found.
 A firmware update can change all this, so the profile notes the firmware it was found on.
+
+Whether a camera has Pixel Shift no test can tell: a Nikon Z f shows neither the function nor its state
+over the cable. The operator says so on the Cameras page (PixelShiftCameras), kept apart from the test.
 """
 
 from __future__ import annotations
@@ -36,6 +39,7 @@ from .camera import MANUAL, NOT_RAW, RAW_NAMES, CameraError
 from .paths import home
 
 FILE = "cameras.json"
+PIXEL_SHIFT_FILE = "pixel-shift.json"
 KEYS = ("shutter", "iso", "aperture")
 NAMES = {"shutter": "shutter", "iso": "ISO", "aperture": "aperture"}
 LIVE_WAIT_S = 3.0  # a body starts its live view to the computer again within this
@@ -116,10 +120,32 @@ class ProfileStore:
             self._write(data)
 
     def _write(self, data: dict) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        partial = self.path.with_name(self.path.name + ".part")
-        partial.write_text(json.dumps(data, indent=2))
-        os.replace(partial, self.path)
+        _write_json(self.path, data)
+
+
+class PixelShiftCameras:
+    """pixel-shift.json: the camera models the operator said have Pixel Shift. The window offers it for these
+    only. Kept through a new test, and for a camera never tested."""
+
+    def __init__(self, path: Optional[Path] = None) -> None:
+        self.path = path or home() / PIXEL_SHIFT_FILE
+
+    def models(self) -> list[str]:
+        try:
+            return sorted(json.loads(self.path.read_text()), key=str.lower)
+        except (OSError, ValueError):
+            return []
+
+    def set(self, model: str, on: bool) -> None:
+        others = [other for other in self.models() if other != model]
+        _write_json(self.path, [*others, model] if on else others)
+
+
+def _write_json(path: Path, data) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    partial = path.with_name(path.name + ".part")
+    partial.write_text(json.dumps(data, indent=2))
+    os.replace(partial, path)
 
 
 def live(camera) -> bool:

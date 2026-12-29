@@ -2,7 +2,8 @@
 
 At the top the steps of every roll, Roll, Scan, Develop and Finish, with counts (frames scanned,
 frames to print). They are modes, not a wizard: any of them can be opened at any time, as a frame
-can be developed during a session. At the foot what is needed now and then, from every step:
+can be developed during a session; only Scan, outside a session, waits for the camera and for the
+light its preset needs (DevicesPart._scan_open). At the foot what is needed now and then, from every step:
 Presets (once per film stock) and Cameras (once per camera model), and Lightroom and the devices,
 which open as popovers, each with a dot that says whether it is there.
 """

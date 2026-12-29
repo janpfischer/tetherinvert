@@ -33,7 +33,8 @@ during a session, or go back to Roll.
 | **Develop** | A frame large, its base and corrections | [Developing](developing.md) |
 | **Finish** | Prints, the contact sheet, the roll's metadata and files | [Finishing the roll](finishing.md) |
 
-1. **Scan**'s count is the number of frames scanned.
+1. **Scan**'s count is the number of frames scanned. Scan opens once the camera is connected, and the
+   Scanlight too if the roll's preset uses it; during a session it is always open.
 2. **Develop**'s count, in orange, is the number of frames due for a print. No count: every print is
    up to date.
 

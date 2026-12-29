@@ -68,9 +68,7 @@ class DevicesPart:
             self._camera = {}
             self.live_page.camera_row.show_camera({})
             self.view.set_magnified(False)
-        self._show_light()
-        if self._calibrating():
-            self._update_buttons()  # W2 waits for the camera
+        self._update_buttons()  # Scan, a session and W2 wait for the devices
 
     def _show_light(self) -> None:
         """The light's label. No Scanlight is fine for an own light's preset: "none: own light",
@@ -82,6 +80,22 @@ class DevicesPart:
         style.set_tone(self.devices_panel.light_label, "danger" if text == NOT_CONNECTED else "" if text == NO_LIGHT_LABEL else "ok")
         self._light_missing = text == NOT_CONNECTED
         self._update_devices()
+
+    def _missing_devices(self) -> list[str]:
+        """What Scan and a session need and is not connected: the camera, and the Scanlight where the
+        preset's kind has TetherInvert drive it. No preset chosen yet: the camera alone."""
+        preset = self._scanning_preset()
+        lit = preset is not None and KINDS[preset.kind].scanlight
+        light = lit and self._light_text in (NOT_CONNECTED, NO_LIGHT_LABEL)
+        return [name for name, gone in (("camera", not self._camera_connected), ("Scanlight", light)) if gone]
+
+    def _connect_first(self) -> str:
+        """What to connect before scanning: "the camera and the Scanlight", "" when all is there."""
+        return " and ".join(f"the {name}" for name in self._missing_devices())
+
+    def _scan_open(self) -> bool:
+        """Scan can be opened: its devices are there. During a session always, since it is ended there."""
+        return self._in_session() or not self._missing_devices()
 
     def _devices_needed(self) -> bool:
         """Where the camera and the light are used: scanning, starting a session (its flat field) and
@@ -110,6 +124,7 @@ class DevicesPart:
         known = self._calibrating() and bool(self._camera)
         new_camera = values.get("model") != self._camera.get("model")  # the Cameras page follows it
         self._camera = values
+        self._last_model = values.get("model") or self._last_model
         self.live_page.camera_row.show_camera(values)
         charge = values.get("battery")
         low = charge is not None and charge <= LOW_BATTERY

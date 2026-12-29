@@ -136,7 +136,7 @@ or Lightroom behave.
 | `wizard.py` | The calibration wizard's rules |
 | `workers.py` | The window's camera-and-light thread and render thread |
 | `cli.py` | Command line |
-| `window/` | The window: `mainwindow.py` and a module per page (`roll.py`, `scan.py`, `develop.py`, `finish.py`, `presets.py`), the rail, the look (`style.py`), the strip and frame view (`viewer.py`), the roll's metadata form and the frame's row (`metaedit.py`), the wizard's panel (`wizardpanel.py`), and the fonts with their licences (`fonts/`, Instrument Sans and IBM Plex Mono, SIL OFL 1.1) |
+| `window/` | The window: `mainwindow.py` and a module per page (`roll.py`, `scan.py`, `develop.py`, `finish.py`, `presets.py`), the rail, the look (`style.py`), the strip and frame view (`viewer.py`), the black, grey and white handles (`tonescale.py`), the roll's metadata form and the frame's row (`metaedit.py`), the wizard's panel (`wizardpanel.py`), and the fonts with their licences (`fonts/`, Instrument Sans and IBM Plex Mono, SIL OFL 1.1) |
 | `lightroom.py`, `tetherinvert.lrplugin/` | The hot folder: request and status files here, the watching and adding in the plug-in (Lua) |
 | `diagnose.py` | The doctor: `tetherinvert doctor` and Help › Run Doctor… |
 | `sim.py` | Simulated light, camera and negative, for development and tests |

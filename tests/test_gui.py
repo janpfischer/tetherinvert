@@ -13,7 +13,7 @@ import tifffile
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 pytest.importorskip("PySide6")
 
-from PySide6.QtCore import QEvent, QPoint, Qt  # noqa: E402
+from PySide6.QtCore import QEvent, QPoint, QPointF, Qt  # noqa: E402
 from PySide6.QtGui import QImage, QKeyEvent  # noqa: E402
 import sys  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
@@ -1391,6 +1391,131 @@ def test_up_and_down_step_round_a_frames_bases(tmp_path, monkeypatch):
         wait(app, lambda: window.frame_page.frame_info.text().startswith("Frame 1 · Converted + white ·"))
         window._show(2)
         assert window.develop_column.base_buttons["flat"].isChecked()
+    finally:
+        window.close()
+        app.processEvents()
+
+
+def test_the_handles_are_dragged_on_the_scale_and_in_the_picture_and_carried_to_other_frames(tmp_path, monkeypatch):
+    """Black, grey and white under the histogram; a tone dragged in the picture moves the handle it
+    belongs to; the base stays chosen, marked; copied, pasted and held handles take their base along."""
+    monkeypatch.setenv("TETHERINVERT_HOME", str(tmp_path / "home"))
+    from tetherinvert.window.mainwindow import MainWindow
+
+    rolls = rolled(tmp_path, frames=3)
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow(sim=True)
+    window.show()
+    column, view, left = window.develop_column, window.frame_view, Qt.MouseButton.LeftButton
+    scale = column.tone_scale
+    handles = lambda number=1: {name: invert.adjustment(window._corrections.of(number))[name] for name in invert.HANDLES}  # noqa: E731
+    base = lambda number: Roll.open(rolls / "R").frame(number).develop or "flat"  # noqa: E731
+    ready = lambda number: wait(app, lambda: window._shown == number and window._tones is not None and window._tones.base == window._developments[number].base, 30)  # noqa: E731
+
+    def drag(widget, start: QPoint, by: QPoint) -> None:
+        QTest.mousePress(widget, left, pos=start)
+        QTest.mouseMove(widget, start + by)
+        assert window._marking
+        QTest.mouseRelease(widget, left, pos=start + by)
+        assert not window._marking
+
+    def on_picture(kind: str) -> QPoint:
+        """A place in the picture whose tone belongs to this handle."""
+        x, y, w, h = view.outline
+        area = view._area(view.image)
+        for i in range(1, 40):
+            for j in range(1, 40):
+                point = QPoint(int(area.x() + (x + w * i / 40) * area.width()), int(area.y() + (y + h * j / 40) * area.height()))
+                if window._handle_of(window._tones.at(*view._spot(QPointF(point)))) == kind:
+                    return point
+        raise AssertionError(kind)
+
+    try:
+        window.roll_page.folder_edit.setText(str(rolls))
+        window.roll_page.roll_edit.setText("R")
+        window._refresh_strip()
+        window._show(1)
+        ready(1)
+        column.base_buttons["converted"].click()
+        ready(1)
+        assert scale.lines is not None and handles() == {"black": 0, "grey": 0, "white": 0} and not column.base_buttons["converted"].altered
+
+        # On the scale: each handle alone, to the right is +; a double-click puts one back.
+        for name in invert.HANDLES:
+            start = QPoint(round(scale.x_of(scale.handles.place(name))), scale.height() - 5)
+            drag(scale, start, QPoint(-20, 0))
+            assert handles()[name] < 0 and sum(v != 0 for v in handles().values()) == 1, name
+            assert column.base_buttons["converted"].isChecked() and column.base_buttons["converted"].altered and column.handle_values[name].text().startswith("-")
+            QTest.mouseDClick(scale, left, pos=start - QPoint(20, 0))
+            QTest.mouseRelease(scale, left, pos=start - QPoint(20, 0))
+            assert not any(handles().values()) and not column.handles_button.isEnabled()
+
+        # In the picture: up is lighter, and only the tone's own handle moves.
+        for name in invert.HANDLES:
+            wait(app, lambda: window._shown_seq == window._seq, 30)
+            place = on_picture(name)
+            QTest.mouseMove(view, place)
+            assert scale.target == name and scale.tone is not None
+            drag(view, place, QPoint(0, -30))
+            assert handles()[name] < 0 and sum(v != 0 for v in handles().values()) == 1, name
+            column.handles_button.click()
+        QTest.mouseClick(view, left, pos=on_picture("grey"))
+        assert not any(handles().values()) and not window._marking  # a click moves nothing
+
+        # The base stays, marked in the line above the picture and the strip; each base keeps its handles.
+        drag(view, on_picture("grey"), QPoint(0, -30))
+        kept = handles()
+        QTest.keyClick(window.strip, Qt.Key.Key_Q)
+        wait(app, lambda: window.frame_page.frame_info.text().startswith("Frame 1 · Converted, adjusted ·"))
+        wait(app, lambda: window.strip.item(1).text() == "1 · to print\nConv • D+1")
+        QTest.keyClick(window.strip, Qt.Key.Key_Up)
+        assert base(1) == "flat" and not any(handles().values()) and window._corrections.of(1)["d"] == 1
+        QTest.keyClick(window.strip, Qt.Key.Key_Down)
+        assert base(1) == "converted" and handles() == kept == {name: Roll.open(rolls / "R").frame(1).adjust[name] for name in kept}
+
+        # Copied and pasted, the base goes along; with Shift the frame's own keys stay.
+        control, shift = Qt.KeyboardModifier.ControlModifier, Qt.KeyboardModifier.ShiftModifier
+        assert not column.paste_button.isEnabled()
+        QTest.keyClick(window.strip, Qt.Key.Key_C, control)
+        assert not window._before and column.paste_button.isEnabled()  # not C, compare
+        window._show(2)
+        ready(2)
+        QTest.keyClick(window.strip, Qt.Key.Key_W)  # C +1, its own
+        QTest.keyClick(window.strip, Qt.Key.Key_V, control | shift)
+        assert base(2) == "converted" and window._corrections.of(2) == {**invert.NEUTRAL, "c": 1, **kept}
+        column.paste_button.click()
+        assert window._corrections.of(2) == window._corrections.of(1) and Roll.open(rolls / "R").frame(2).adjust == window._corrections.of(1)
+
+        # The chosen base clicked again: the handles back, the keys stay.
+        ready(2)
+        column.base_buttons["converted"].click()
+        assert base(2) == "converted" and window._corrections.of(2) == {**invert.NEUTRAL, "d": 1}
+
+        # Hold takes the base along with moved handles.
+        window._show(1)
+        ready(1)
+        QTest.keyClick(window.strip, Qt.Key.Key_H)
+        window._show(3)
+        assert window._corrections.of(3) == window._corrections.of(1) and base(3) == "converted" and window._developments[3].base == "converted"
+        ready(3)
+        QTest.keyClick(window.strip, Qt.Key.Key_H)
+
+        # To all frames too.
+        window._corrections.set(2, None)
+        window._put_base(2, "flat") if window._shown == 2 else Roll.open(rolls / "R").update_frame(2, develop="flat")
+        window._refresh_strip()
+        monkeypatch.setattr(window, "_confirm", lambda *a: True)
+        column.all_button.click()
+        assert base(2) == "converted" and window._corrections.of(2) == window._corrections.of(3)
+
+        # At 100 % dragging moves the picture, not a tone.
+        before = handles(3)
+        QTest.mouseDClick(view, left)
+        assert view.zoomed and view._spot(QPointF(view.width() / 2, view.height() / 2)) is None
+        QTest.mousePress(view, left, pos=QPoint(200, 200))
+        QTest.mouseMove(view, QPoint(200, 120))
+        QTest.mouseRelease(view, left, pos=QPoint(200, 120))
+        assert handles(3) == before
     finally:
         window.close()
         app.processEvents()

@@ -33,6 +33,7 @@ from .. import development, invert, orient, paths
 from ..session import Roll
 from . import style
 from .style import SURROUND
+from .tonescale import FINE
 
 THUMB = QSize(96, 64)  # px in the strip: a 3:2 frame
 SHEET_DPI = 96  # the contact sheet on Finish: an A4 page 794 px wide, twice the page's width there for a Retina screen
@@ -164,10 +165,12 @@ def to_qimage(pixels: np.ndarray) -> QImage:
 class Request:
     """A picture the window asks for: of a frame by its development (development.py, with its
     corrections as they are being made, or none while C is held), and `seq`, which counts up with
-    every picture the window asks for."""
+    every picture the window asks for. `marked`: what is cut to black and to white is coloured,
+    while a handle is dragged."""
 
     development: development.Development
     seq: int = 0
+    marked: bool = False
 
 
 @dataclass(frozen=True)
@@ -187,7 +190,7 @@ class Previewer(QObject):
     """
 
     thumbnail = Signal(object, object)  # the Request, QImage
-    picture = Signal(object, object, object)  # the Request, QImage, the picture area to outline on it (None where it is cropped to it)
+    picture = Signal(object, object, object, object)  # the Request, QImage, the picture area to outline on it (None where it is cropped to it), its development.Tones
     full = Signal(object, object)  # the Request, the print at full size
     sheet = Signal(object, object)  # the SheetRequest, its pages (QImages; none when it could not be made)
 
@@ -209,7 +212,8 @@ class Previewer(QObject):
             return  # a newer picture is already asked for
         made = _picture(request.development, development.SCREEN)
         if made is not None:
-            self.picture.emit(request, to_qimage(made.rgb), made.outline)
+            _ = made.tones.histogram  # worked out here, not on the window's thread; kept with the tones
+            self.picture.emit(request, to_qimage(made.marked() if request.marked else made.rgb), made.outline, made.tones)
 
     @Slot(object)
     def make_full(self, request: Request) -> None:
@@ -550,9 +554,17 @@ class LiveView(QWidget):
 
 
 class FrameView(QWidget):
-    """One frame, fitted to the window; a double click shows it at 100 %, dragging moves it."""
+    """One frame, fitted to the window; a double click shows it at 100 %, dragging moves it there.
+    Fitted, a tone is dragged up (lighter) or down (darker): the window moves the handle it belongs to."""
 
     wants_full = Signal()
+    tone_over = Signal(object)  # the spot under the pointer, (x, y) from 0 to 1 on the picture, or None
+    tone_held = Signal(float, float)  # a drag begins on this spot
+    tone_dragged = Signal(float)  # up from the last one, as a share of black to white
+    tone_dropped = Signal()
+
+    DRAG = 400  # px from black to white
+    STILL = 3  # px the pointer may move in a click
 
     def __init__(self) -> None:
         super().__init__()
@@ -567,10 +579,15 @@ class FrameView(QWidget):
         self.zoomed = False
         self._centre = QPointF(0.5, 0.5)  # which point of the picture sits in the middle when zoomed
         self._drag: Optional[tuple[QPointF, QPointF]] = None
+        self.tones_ready = False  # set by the window: tones can be dragged on this frame
+        self._pressed: Optional[QPointF] = None  # a click, or a drag about to begin
+        self._tone_y: Optional[float] = None  # while a tone is dragged: the pointer's height
+        self.setMouseTracking(True)
 
     def show_image(self, image: Optional[QImage], outline=None, same_frame: bool = False) -> None:
         self.image, self.outline = image, outline
         if not same_frame:
+            self._pressed = self._tone_y = None
             self.full, self.zoomed, self._centre, self._full_width = None, False, QPointF(0.5, 0.5), 0
         elif self.full is not None:
             # A newer picture of this frame (a correction, a base, a render) while zoomed in: the TIFF
@@ -623,23 +640,60 @@ class FrameView(QWidget):
         image = self._shown()
         if image is None:
             return
+        self._pressed = None
         area = self._area(image)
         point = event.position()
         if not self.zoomed:
             self._centre = QPointF(min(max((point.x() - area.x()) / area.width(), 0.0), 1.0), min(max((point.y() - area.y()) / area.height(), 0.0), 1.0))
         self.zoomed = not self.zoomed
+        self.setCursor(Qt.CursorShape.ArrowCursor)
+        self.tone_over.emit(None)
         if self.zoomed:
             self.wants_full.emit()
         else:
             self.full, self._full_width = None, 0  # 24 million pixels are not kept for nothing
         self.update()
 
+    def _spot(self, point: QPointF) -> Optional[tuple[float, float]]:
+        """Where on the picture area a point is, as shares of the picture; None beside it, zoomed in or without tones."""
+        if self.zoomed or not self.tones_ready or self.image is None:
+            return None
+        area = self._area(self.image)
+        x, y = (point.x() - area.x()) / area.width(), (point.y() - area.y()) / area.height()
+        left, top, w, h = self.outline or (0.0, 0.0, 1.0, 1.0)
+        return (x, y) if left <= x < left + w and top <= y < top + h else None
+
     def mousePressEvent(self, event) -> None:
         if self.zoomed:
             self._drag = (event.position(), QPointF(self._centre))
+        elif event.button() == Qt.MouseButton.LeftButton and self._spot(event.position()) is not None:
+            self._pressed = event.position()
+
+    def _move_tone(self, event) -> None:
+        point = event.position()
+        if self._pressed is not None and self._tone_y is None and abs(point.y() - self._pressed.y()) > self.STILL:
+            spot = self._spot(self._pressed)
+            if spot is not None:
+                self._tone_y = self._pressed.y()
+                self.tone_held.emit(*spot)
+        if self._tone_y is not None:
+            fine = FINE if event.modifiers() & Qt.KeyboardModifier.ShiftModifier else 1.0
+            self.tone_dragged.emit((self._tone_y - point.y()) / self.DRAG * fine)
+            self._tone_y = point.y()
+        elif self._pressed is None:
+            spot = self._spot(point)
+            self.setCursor(Qt.CursorShape.SizeVerCursor if spot is not None else Qt.CursorShape.ArrowCursor)
+            self.tone_over.emit(spot)
+
+    def leaveEvent(self, event) -> None:
+        self.tone_over.emit(None)
+        super().leaveEvent(event)
 
     def mouseMoveEvent(self, event) -> None:
         image = self._shown()
+        if not self.zoomed:
+            self._move_tone(event)
+            return
         if self._drag is None or image is None:
             return
         start, centre = self._drag
@@ -649,7 +703,10 @@ class FrameView(QWidget):
         self.update()
 
     def mouseReleaseEvent(self, _event) -> None:
-        self._drag = None
+        self._drag = self._pressed = None
+        if self._tone_y is not None:
+            self._tone_y = None
+            self.tone_dropped.emit()
 
 
 class Gauge(QWidget):

@@ -12,8 +12,8 @@ print all show a frame by its development, through `picture`, so what is seen is
 - `picture` develops the frame from the source its size calls for: the preview (`preview.py`, the
   camera's frame, 1600 px) up to the screen's size, the flat TIFF (written turned) at full size.
   Either way the picture comes out the way the operator has it: turned and mirrored, and with
-  the picture area outlined or cut out. One develop step for both sources (`base_positive`,
-  then `invert.edit`), so the preview is the print made small.
+  the picture area outlined or cut out. One develop step for both sources (`base_values`,
+  then `invert.develop`), so the preview is the print made small.
 - Developing the base is the slow part (about 57 ms at the screen's size), the corrections are
   fast (about 20 ms, 40 with saturation). The base of the last few frames shown is kept, so a key
   held on a frame only does the corrections. A preview written again (a render) is noticed by
@@ -79,10 +79,13 @@ class Development:
     def made_with(self) -> dict:
         """What the print depends on, as `Frame.printed` keeps it: its corrections and base, the
         points (they change when the roll is matched or the frame rendered again) and its flat
-        file. Not the orientation: a turned frame's print is turned with it."""
+        file. The handles only when moved: a print made before there were any is as current as one
+        made with them where the base has them. Not the orientation: a turned frame's print is
+        turned with it."""
         p = self.points
         used = [[round(v, 5) for v in values] for values in (p.base, p.dense, p.thin or p.base)] if p else None
-        return {**self.adjust, "develop": self.base, "points": used, "rendered": self.rendered}
+        adjust = {key: value for key, value in self.corrections if value or key not in invert.HANDLES}
+        return {**adjust, "develop": self.base, "points": used, "rendered": self.rendered}
 
 
 class Developments(Mapping[int, Development]):
@@ -143,8 +146,9 @@ def of_roll(roll, corrections: Optional[Mapping[int, Optional[dict]]] = None) ->
 class Picture:
     """A frame as its print will be."""
 
-    values: np.ndarray  # float32 0..1, (h, w, 3) or (h, w) for black and white; may be read-only (the kept base itself)
+    values: np.ndarray  # float32 0..1, (h, w, 3) or (h, w) for black and white
     outline: Optional[tuple[float, float, float, float]]  # the picture area on it (x, y, w, h); None when only that is shown
+    tones: "Tones"  # what it was developed from, for the handles
 
     @functools.cached_property
     def rgb(self) -> np.ndarray:
@@ -152,30 +156,71 @@ class Picture:
         shown = (self.values * np.float32(255) + np.float32(0.5)).astype(np.uint8)
         return np.ascontiguousarray(np.repeat(shown[..., None], 3, axis=2) if shown.ndim == 2 else shown)
 
+    def marked(self) -> np.ndarray:
+        """`rgb` with what is cut in the picture area coloured: pure black CUT_BLACK, pure white CUT_WHITE."""
+        rgb = self.rgb.copy()
+        area = _area(self.outline, self.values.shape)
+        inside, values = rgb[area], self.values[area]
+        for cut, colour in ((values <= 0, CUT_BLACK), (values >= 1, CUT_WHITE)):
+            inside[cut if cut.ndim == 2 else cut[..., 0] & cut[..., 1] & cut[..., 2]] = colour
+        return rgb
+
+
+CUT_BLACK, CUT_WHITE = (40, 90, 230), (230, 60, 40)  # RGB, while a handle is dragged
+BINS = 200  # of the histogram, over invert.SCALE
+METERED = 200_000  # pixels at most the histogram counts: enough for its shape, in a few ms
+AROUND = 5  # px each way of a spot whose tone is read: a median, so grain and dust do not matter
+
+
+def _area(outline: Optional[tuple], shape: tuple) -> tuple[slice, slice]:
+    """The picture area of an image, as its rows and columns."""
+    x, y, w, h = outline or (0.0, 0.0, 1.0, 1.0)
+    return slice(int(y * shape[0]), max(int((y + h) * shape[0]), 1)), slice(int(x * shape[1]), max(int((x + w) * shape[1]), 1))
+
 
 @dataclass(frozen=True, eq=False)
-class _Base:
-    """A frame's base before its corrections, turned as the operator has it, with what one step
-    of density does to each channel and where contrast pivots."""
+class Tones:
+    """A frame's base before its corrections, uncut, turned as the operator has it, and its tones on
+    the density scale the handles are set on (invert.py)."""
 
-    values: np.ndarray
-    k: np.ndarray
-    pivot: float
+    values: np.ndarray  # read-only: it may be kept
+    base: str
+    points: invert.Bounds
+    outline: Optional[tuple[float, float, float, float]]
+
+    @functools.cached_property
+    def histogram(self) -> np.ndarray:
+        """How much of the picture area has each tone, over invert.SCALE: a line per channel, the highest
+        1. Square root, so that the thin ends, where black and white go, are seen."""
+        inside = self.values[_area(self.outline, self.values.shape)]
+        step = max(int(np.ceil((inside.shape[0] * inside.shape[1] / METERED) ** 0.5)), 1)
+        inside = invert.on_scale(inside[::step, ::step], self.base, self.points)
+        lines = np.array([np.histogram(line, BINS, invert.SCALE)[0] for line in inside.reshape(-1, inside.shape[-1] if inside.ndim == 3 else 1).T])
+        smooth = np.array([1, 2, 3, 2, 1]) / 9
+        lines = np.sqrt([np.convolve(line, smooth, "same") for line in lines])
+        return lines / max(lines.max(), 1.0)
+
+    def at(self, x: float, y: float) -> Optional[float]:
+        """The tone at a spot of the picture (0..1 across and down); None outside the picture area."""
+        left, top, w, h = self.outline or (0.0, 0.0, 1.0, 1.0)
+        if not (left <= x < left + w and top <= y < top + h):
+            return None
+        row, column = int(y * self.values.shape[0]), int(x * self.values.shape[1])
+        spot = self.values[max(row - AROUND, 0) : row + AROUND + 1, max(column - AROUND, 0) : column + AROUND + 1]
+        return float(invert.on_scale(np.median(spot), self.base, self.points))
 
 
-def _base(log_image: np.ndarray, dev: Development) -> _Base:
-    positive = invert.base_positive(dev.base, log_image, dev.points).astype(np.float32) * np.float32(1 / invert.FULL)
-    k, pivot = invert.edit_factors(dev.points, dev.base, positive.shape[-1] if positive.ndim == 3 else 1)
-    values = orient.image(positive, dev.orientation)  # corrections act on each pixel alone, so turning first changes nothing
-    values.flags.writeable = False  # invert.edit hands it back as it is without corrections, and it may be kept
-    return _Base(values, k, pivot)
+def _tones(log_image: np.ndarray, dev: Development, found: preview.Preview, cut: bool) -> Tones:
+    values = orient.image(invert.base_values(dev.base, log_image, dev.points).astype(np.float32), dev.orientation)  # corrections act on each pixel alone, so turning first changes nothing
+    values.flags.writeable = False
+    return Tones(values, dev.base, dev.points, None if cut or found.cropped or found.rect is None else orient.rect(found.rect, dev.orientation))
 
 
-_kept: OrderedDict[tuple, tuple[_Base, preview.Preview]] = OrderedDict()
+_kept: OrderedDict[tuple, Tones] = OrderedDict()
 _kept_lock = threading.Lock()
 
 
-def _from_preview(dev: Development, edge: int, cut: bool) -> tuple[_Base, preview.Preview]:
+def _from_preview(dev: Development, edge: int, cut: bool) -> Tones:
     file = preview.path(dev.place, dev.number)
     try:
         stat = file.stat()
@@ -194,7 +239,7 @@ def _from_preview(dev: Development, edge: int, cut: bool) -> tuple[_Base, previe
     image = found.image
     if cut and not found.cropped:
         image = preview.crop(image, found.rect)
-    made = _base(invert.to_log(preview.reduce(image, edge)), dev), found
+    made = _tones(invert.as_in_flat(invert.to_log(preview.reduce(image, edge)), found.bounds), dev, found, cut)
     if keep:
         with _kept_lock:
             _kept[key] = made
@@ -203,7 +248,7 @@ def _from_preview(dev: Development, edge: int, cut: bool) -> tuple[_Base, previe
     return made
 
 
-def _from_flat(dev: Development, cut: bool) -> tuple[_Base, preview.Preview]:
+def _from_flat(dev: Development, cut: bool) -> Tones:
     """From the flat TIFF, at full size. It is written turned, and with the points its preview
     keeps (the same render wrote both), which give its log density back."""
     file = paths.tiff(dev.place, dev.number, "flat")
@@ -216,8 +261,8 @@ def _from_flat(dev: Development, cut: bool) -> tuple[_Base, preview.Preview]:
     if cut and not found.cropped and found.rect:
         log_image = preview.crop(orient.image_back(log_image, dev.orientation), found.rect)
         log_image = orient.image(log_image, dev.orientation)
-    turned = replace(dev, turn=0, mirror=False)  # the file is turned already
-    return _base(log_image, turned), found
+    made = _tones(log_image, replace(dev, turn=0, mirror=False), found, cut)  # the file is turned already
+    return replace(made, outline=made.outline and orient.rect(found.rect, dev.orientation))
 
 
 def picture(dev: Development, edge: Optional[int] = SCREEN, *, cut: bool = False) -> Picture:
@@ -232,7 +277,5 @@ def picture(dev: Development, edge: Optional[int] = SCREEN, *, cut: bool = False
         raise Undeveloped(f"frame {paths.label(dev.number)} is not rendered yet")
     if edge is not None and edge > SCREEN:
         raise ValueError(f"a picture larger than {SCREEN} px is made at full size (edge=None), from the flat TIFF")
-    base, found = _from_flat(dev, cut) if edge is None else _from_preview(dev, edge, cut)
-    values = invert.edit(base.values, base.k, base.pivot, dev.adjust)
-    outline = None if cut or found.cropped or found.rect is None else orient.rect(found.rect, dev.orientation)
-    return Picture(values, outline)
+    tones = _from_flat(dev, cut) if edge is None else _from_preview(dev, edge, cut)
+    return Picture(invert.develop(tones.values, dev.base, dev.points, dev.adjust), tones.outline, tones)

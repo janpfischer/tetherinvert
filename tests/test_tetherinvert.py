@@ -1857,6 +1857,94 @@ def test_print_corrections_move_the_way_the_keys_say():
     assert invert.adjustment({"d": 99, "grad": -30, "sat": 30, "tone": "sideways", "from": "x"}) == {**invert.NEUTRAL, "d": 80, "grad": -18, "sat": 24}
 
 
+HANDLE_POINTS = invert.Bounds((-0.14, -0.13, -0.15), (-1.1, -1.2, -1.4), (-0.3, -0.28, -0.25))
+
+
+def test_the_handles_put_a_tone_at_black_in_the_middle_and_at_white():
+    """What a handle is put on comes out black, in the middle, white: on every base, whatever its own points."""
+    points = HANDLE_POINTS
+    places = np.linspace(0.1, 1.0, 10, dtype=np.float32)
+    for base in invert.BASES:
+        preset = invert.preset_handles(base, points)
+        values = np.repeat(((places - preset.black) / (preset.white - preset.black))[None, :, None], 3, axis=2).astype(np.float32)
+        assert np.allclose(invert.on_scale(values, base, points)[0, :, 0], places, atol=1e-5)
+        adjust = None
+        for name, place in (("black", 0.2), ("white", 0.9), ("grey", 0.4)):
+            adjust = invert.place_handle(base, points, adjust, name, place)
+        at = invert.handles(base, points, adjust)
+        assert [at.place(name) for name in invert.HANDLES] == pytest.approx([0.2, 0.4, 0.9], abs=0.001)
+        made = invert.develop(values, base, points, adjust)[0]
+        assert np.all(made[:2] < 0.003) and np.allclose(made[3], 0.5, atol=0.004) and np.all(made[8:] > 0.997)
+        assert np.all(np.diff(made[1:9, 0]) > 0)  # in order: nothing turned round
+        # Black and white alone stretch evenly; grey alone leaves both ends where they are.
+        even = invert.develop(values, base, points, {**adjust, "grey": 0})[0, 1:9, 0]
+        assert np.allclose(np.diff(even), np.diff(even)[0], atol=1e-3)
+        ends = invert.develop(np.array([[[0.0] * 3, [1.0] * 3]], np.float32), base, points, {"grey": -300})
+        assert ends[0, 0].max() == 0 and ends[0, 1].min() == 1
+    assert invert.bend(np.float32(0.3), 0.5) == pytest.approx(0.3)
+
+
+def test_the_handles_stay_in_order_and_where_the_flat_scan_has_tones():
+    points = HANDLE_POINTS
+    far = invert.place_handle("converted", points, None, "black", 9.0)
+    at = invert.handles("converted", points, far)
+    assert at.white - at.black == pytest.approx(invert.HANDLES_APART, abs=0.001)
+    assert invert.handles("converted", points, invert.place_handle("converted", points, None, "black", -9.0)).black == pytest.approx(invert.SCALE[0], abs=0.001)
+    for adjust in ({"black": 1540, "white": -1540}, {"black": -1540, "white": 1540}, {"black": 1540, "white": 1540}):  # from a frame with other tones
+        for base in invert.BASES:
+            at = invert.handles(base, points, adjust)
+            assert invert.SCALE[0] - 1e-9 <= at.black <= at.white - invert.HANDLES_APART + 1e-9 and at.white <= invert.SCALE[1] + 1e-9
+    assert not invert.handles_moved({"d": 3}) and invert.handles_moved({"grey": -1})
+    moved = invert.place_handle("flat", points, {"d": 2, "grey": 100}, "white", 1.0)
+    assert moved["d"] == 2 and moved["grey"] == 100 and moved["black"] == 0  # the others stay
+
+
+def test_a_key_step_is_the_same_density_with_the_handles_moved():
+    """+ D moves the picture by as much of the film's density as before: the handle's stretch goes over the step too."""
+    points, values = HANDLE_POINTS, np.full((1, 1, 3), 0.4, np.float32)
+    step = lambda adjust: invert.develop(values, "converted", points, {**adjust, "d": 1}) - invert.develop(values, "converted", points, adjust)  # noqa: E731
+    preset, tight = invert.preset_handles("converted", points), {"black": 100, "white": -200}
+    at = invert.handles("converted", points, tight)
+    assert np.allclose(step(tight), step({}) * (preset.white - preset.black) / (at.white - at.black), atol=1e-5)
+
+
+def test_handles_not_moved_make_no_print_due_and_moved_ones_are_printed_as_seen(colour_roll, tmp_path):
+    from tetherinvert import metadata
+
+    roll = own_copy(colour_roll, tmp_path)
+    write_prints(roll)
+    roll = Roll.open(roll.folder)
+    assert not set(invert.HANDLES) & set(roll.frame(1).printed)  # as a print made before there were handles
+    roll.update_frame(1, adjust=dict(invert.NEUTRAL))
+    assert not due(Roll.open(roll.folder), 1)
+    adjust = {"black": -120, "grey": -150, "white": -200, "m": 1}
+    roll.update_frame(1, adjust=adjust, develop="converted")
+    roll = Roll.open(roll.folder)
+    assert due(roll, 1)
+    written = write_prints(roll)
+    dev = development.of_roll(Roll.open(roll.folder))[1]
+    assert not due(Roll.open(roll.folder), 1) and np.abs(development.picture(dev).values - preview.reduce(read(written[0]))).mean() < 1 / 255
+    with tifffile.TiffFile(written[0]) as tif:
+        assert "tone standard, black -12 %, grey -15 %, white -20 %." in tif.pages[0].description
+    assert metadata.corrections(adjust) == "M +1, Black -12 %, Grey -15 %, White -20 %"
+
+
+def test_the_tones_of_a_picture_are_read_where_it_is_seen_and_what_is_cut_is_marked(colour_roll, tmp_path):
+    roll = own_copy(colour_roll, tmp_path)
+    dev = development.replace(plain(roll, 1), base="converted")
+    made = development.picture(dev)
+    assert made.tones.histogram.shape == (3, development.BINS) and made.tones.histogram.max() == 1
+    assert made.tones.at(0.001, 0.001) is None  # beside the picture area
+    x, y, w, h = made.outline
+    tone = made.tones.at(x + w / 2, y + h / 2)
+    # Black put on that tone: it is cut, and marked; beside the picture nothing is.
+    black = invert.place_handle(dev.base, dev.points, None, "black", tone + 0.1)
+    cut = development.picture(dev.corrected(black))
+    row, column = int((y + h / 2) * cut.rgb.shape[0]), int((x + w / 2) * cut.rgb.shape[1])
+    assert tuple(cut.rgb[row, column]) == (0, 0, 0) and tuple(cut.marked()[row, column]) == development.CUT_BLACK
+    assert np.array_equal(cut.marked()[:5], cut.rgb[:5]) and cut.tones is made.tones  # the base is kept: only the corrections were made
+
+
 def test_the_gauges_ends_are_where_the_keys_move_the_picture():
     """Each gauge's + end is the way invert.edit moves a grey at +1, its − end the other way: for
     C, M and Y the channel that drops is the + end's weakest and the − end's strongest."""
@@ -1899,6 +1987,31 @@ def test_hold_gives_its_corrections_to_frames_without_their_own():
     assert not c.scanned(1) and c.of(1) == {**invert.NEUTRAL, "d": 2}  # a retake keeps its corrections
     c.set_hold(None)
     assert not c.scanned(5) and c.of(5) is None
+
+
+def test_each_base_keeps_its_handles_and_a_copy_takes_all_or_only_the_tones():
+    from tetherinvert.corrections import Copied, Corrections
+
+    c = Corrections()
+    c.set(1, {"d": 1, "black": 50, "grey": -100})
+    c.rebase(1, "converted", "flat")
+    assert c.of(1) == {**invert.NEUTRAL, "d": 1}  # the keys stay, the handles are the new base's
+    c.rebase(1, "flat", "converted")
+    assert c.of(1) == {**invert.NEUTRAL, "d": 1, "black": 50, "grey": -100}  # as they were left
+    c.set(2, {"white": 30})
+    c.rebase(2, "converted", "flat")
+    assert c.of(2) is None
+    c.rebase(2, "flat", "converted")
+    assert c.of(2) == {**invert.NEUTRAL, "white": 30}
+    c.rebase(1, "converted", "flat")
+    c.set(1, None)  # X: taken back, also for the bases not shown
+    c.rebase(1, "flat", "converted")
+    assert c.of(1) is None
+    copied = Copied(2, "converted", c.of(2))
+    assert copied.onto({"c": 4, "black": 9}) == {**invert.NEUTRAL, "white": 30}
+    assert copied.onto({"c": 4, "black": 9}, tones_only=True) == {**invert.NEUTRAL, "c": 4, "white": 30}
+    c.set_hold(2)
+    assert c.held_from == 2 and c.shown(3) and c.of(3) == c.of(2) and c.held_from == 3
 
 
 def test_corrections_step_within_their_range_and_are_saved_once():

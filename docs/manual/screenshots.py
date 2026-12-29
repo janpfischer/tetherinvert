@@ -492,16 +492,27 @@ def main() -> None:
         settle(1.0)
         bar = window.develop_column
         keys = [button for pair in bar.buttons.values() for button in pair]
-        hold = At([bar.hold_box, bar.match_box], "tr")
-        shot("develop-1-frame", window, [window.strip, frame.frame_info, list(bar.base_buttons.values()), keys, hold, At(rail["develop"], "tl")],
+        hold = [bar.hold_box, bar.match_box, bar.copy_button, bar.all_button]
+        shot("develop-1-frame", window, [window.strip, frame.frame_info, list(bar.base_buttons.values()), bar.tone_scale, keys, hold, At(rail["develop"], "tl")],
              width=2000)  # fmt: skip
-        plain, shift = Qt.KeyboardModifier.NoModifier, Qt.KeyboardModifier.ShiftModifier
-        for key, modifier in ((Qt.Key.Key_Q, plain), (Qt.Key.Key_Q, plain), (Qt.Key.Key_D, plain), (Qt.Key.Key_G, shift), (Qt.Key.Key_Down, plain)):
-            QTest.keyClick(window.strip, key, modifier)  # D +2, M -1, contrast softer, then Conv
+        QTest.keyClick(window.strip, Qt.Key.Key_Down)  # Conv
         wait(lambda: frame.frame_info.text().startswith("Frame 1 · Converted"))
+        settle(1.0)
+        picture = window.frame_view
+        middle = QPoint(picture.width() // 2, picture.height() // 2)
+        QTest.mouseMove(picture, middle)
+        QTest.mousePress(picture, Qt.MouseButton.LeftButton, pos=middle)  # a midtone, dragged up: lighter
+        QTest.mouseMove(picture, middle - QPoint(0, 50))
+        QTest.mouseRelease(picture, Qt.MouseButton.LeftButton, pos=middle - QPoint(0, 50))
+        settle(1.0)
+        shot("develop-2-handles", window, [bar.base_buttons["converted"], bar.tone_scale], crop=[*bar.base_buttons.values(), bar.tone_scale, bar.handles_button])
+        bar.handles_button.click()
+        plain, shift = Qt.KeyboardModifier.NoModifier, Qt.KeyboardModifier.ShiftModifier
+        for key, modifier in ((Qt.Key.Key_Q, plain), (Qt.Key.Key_Q, plain), (Qt.Key.Key_D, plain), (Qt.Key.Key_G, shift)):
+            QTest.keyClick(window.strip, key, modifier)  # D +2, M -1, contrast softer
         settle(1.5)
         control = lambda key: [bar.buttons[key][0], bar.values[key], bar.buttons[key][1]]  # noqa: E731
-        shot("develop-2-corrected", window, [list(bar.base_buttons.values()), control("d"), control("m"), control("grad")],
+        shot("develop-3-corrected", window, [list(bar.base_buttons.values()), control("d"), control("m"), control("grad")],
              crop=[*bar.base_buttons.values(), bar.all_button])  # fmt: skip
 
         print("Metadata, and a warning in the log")

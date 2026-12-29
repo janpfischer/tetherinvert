@@ -42,3 +42,5 @@ tetherinvert = ["tetherinvert.lrplugin/*.lua"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+tmp_path_retention_policy = "failed" # a full run writes about 11 GB of scans: each test's go when it passes
+tmp_path_retention_count = 1

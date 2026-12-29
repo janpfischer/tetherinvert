@@ -505,7 +505,9 @@ class ScanPart:
         self._count_pending(+1)
         if folder == self._strip_roll:
             self._last = self._inset_wanted = number
+            held = self._base_of(self._corrections.held_from)
             if self._corrections.scanned(number):  # Hold
+                self._carry_base([number], held)
                 self._edits_changed(number)
             self._rendering.add(number)
             self._thumbs.pop(number, None)  # a retake replaces the picture

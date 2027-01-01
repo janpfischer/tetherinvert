@@ -18,6 +18,7 @@ of their own, so a roll of 36 frames never stalls the window.
 from __future__ import annotations
 
 import sys
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
@@ -139,6 +140,11 @@ def summary(adjust: Optional[dict]) -> str:
 LIVE = -100  # the strip's first entry: below every frame number, since frames are numbered as on the film from 00 (-1) and 0
 BASE_COLOUR, PICTURE_COLOUR = QColor("#f5a623"), QColor("#35c2d6")  # the two rectangles; the picture area is outlined on a frame too
 INSET_WIDTH = 220  # px: the last scan in the live view's corner
+ARROW_SIZE = 34  # px: the arrows at the edges of the magnified live view
+# After the picture changes what it shows (magnified, back to the whole frame, moved), a camera sends
+# the old picture for a moment: the focus reading starts over only after this, or the old picture
+# would be the best seen and the new one read as far less sharp.
+FOCUS_SETTLE_S = 1.5
 AROUND_SIZE = (360, 240)  # px: the picture of a preset's film base (LiveView.picture_around), shown at 240 × 160, sharp on Retina
 # ...that many times the rectangle's narrow side across, between these shares of the frame's width: a close look at the rebate
 # metered. Sized by the whole rectangle (a sliver 40 % of the frame high), the picture would be the whole frame and the rectangle a line.
@@ -363,10 +369,14 @@ class Strip(QListWidget):
 class LiveView(QWidget):
     """Shows the camera's live view and lets the two rectangles be drawn with the mouse. After a
     scan, the new frame sits in a corner (the inset) while the film is advanced; before one, the
-    seconds of a countdown are counted over the middle."""
+    seconds of a countdown are counted over the middle. A double click asks for the camera to
+    magnify there, and magnified, for the whole frame again; magnified, the picture is a part of the
+    frame, so no rectangle is drawn on it, and an arrow at each edge moves the part that way."""
 
     changed = Signal()
     inset_clicked = Signal(int)
+    magnify_at = Signal(float, float)  # a double click: the point, as fractions of the camera's frame
+    pan = Signal(int, int)  # an arrow at the edge of the magnified picture: which way, as it is seen
 
     def __init__(self) -> None:
         super().__init__()
@@ -379,6 +389,7 @@ class LiveView(QWidget):
         self._drag: Optional[QPointF] = None
         self._best_focus = 0.0
         self.focus = 0.0
+        self._focus_from = 0.0  # time.monotonic(): no focus is read before then
         self.inset: Optional[tuple[int, QImage]] = None  # frame number and its picture
         self.countdown: Optional[int] = None  # the seconds left before a scan, while it counts down
         # The picture is shown turned as the frames will be stored; the rectangles stay in the
@@ -386,6 +397,7 @@ class LiveView(QWidget):
         self.orientation: dict = dict(orient.UPRIGHT)
         self._camera: Optional[QImage] = None  # as the camera sends it
         self.waiting = "Waiting for the camera…"  # shown while there is no picture
+        self.magnified = False  # the camera shows a part of the frame, magnified
 
     def set_orientation(self, orientation: Optional[dict]) -> None:
         self.orientation = orient.normal(orientation)
@@ -418,11 +430,12 @@ class LiveView(QWidget):
         height = width * image.height() / max(image.width(), 1)
         return QRectF(self.width() - width - 12, self.height() - height - 12, width, height)
 
-    def no_camera(self) -> None:
-        """The camera is gone: its last picture must not stay up looking live."""
+    def no_camera(self, why: str = "The camera is not connected.") -> None:
+        """The camera is gone, or shows its live view on its own screen: its last picture must not
+        stay up looking live."""
         self._camera = self.image = None
         self.focus = self._best_focus = 0.0
-        self.waiting = "The camera is not connected."
+        self.waiting = why
         self.update()
 
     def picture_around(self, key: str) -> Optional[QImage]:
@@ -465,7 +478,7 @@ class LiveView(QWidget):
         width, height = gray.width(), gray.height()
         pixels = np.frombuffer(gray.constBits(), np.uint8).reshape(height, gray.bytesPerLine())[:, :width]
         centre = pixels[height // 4 : 3 * height // 4, width // 4 : 3 * width // 4].astype(np.float32)
-        if centre.mean() < 4:
+        if centre.mean() < 4 or time.monotonic() < self._focus_from:
             self.focus = 0.0
             return
         laplacian = 4 * centre[1:-1, 1:-1] - centre[:-2, 1:-1] - centre[2:, 1:-1] - centre[1:-1, :-2] - centre[1:-1, 2:]
@@ -473,8 +486,18 @@ class LiveView(QWidget):
         self._best_focus = max(self._best_focus, sharpness)
         self.focus = sharpness / self._best_focus if self._best_focus else 0.0
 
-    def reset_focus(self) -> None:
-        self._best_focus = 0.0
+    def reset_focus(self, settle: float = 0.0) -> None:
+        """The focus reading starts over; `settle` seconds from now, once the camera shows what it is asked for."""
+        self._best_focus, self.focus = 0.0, 0.0
+        self._focus_from = time.monotonic() + settle
+
+    def set_magnified(self, magnified: bool) -> None:
+        """Magnified or not: a close-up is far sharper than the whole frame, so focus starts over."""
+        if magnified != self.magnified:
+            self.magnified = magnified
+            self._drag = None
+            self.reset_focus(FOCUS_SETTLE_S)
+            self.update()
 
     def _area(self) -> QRectF:
         """Where the image sits inside the widget, keeping its proportions."""
@@ -495,13 +518,15 @@ class LiveView(QWidget):
         painter.drawImage(area, self.image)
         for key, colour, label in (("picture", PICTURE_COLOUR, "Picture area"), ("base", BASE_COLOUR, "Film base")):
             rect = self.rects[key]
-            if rect is None or key in self.hidden:
+            if rect is None or key in self.hidden or self.magnified:
                 continue
             x, y, w, h = orient.rect(rect, self.orientation)
             box = QRectF(area.x() + x * area.width(), area.y() + y * area.height(), w * area.width(), h * area.height())
             painter.setPen(QPen(colour, 2))
             painter.drawRect(box)
             painter.drawText(box.topLeft() + QPointF(4, -5), label)
+        if self.magnified:
+            self._paint_arrows(painter)
         inset = self._inset_area()
         if inset is not None:
             painter.drawImage(inset, self.inset[1])
@@ -523,6 +548,38 @@ class LiveView(QWidget):
             painter.setPen(QColor("#f0f0f0"))
             painter.drawText(disc, Qt.AlignmentFlag.AlignCenter, str(self.countdown))
 
+    def _arrows(self) -> dict[tuple[int, int], QRectF]:
+        """The four arrows at the edges of the magnified picture, by the way each moves it."""
+        area, size = self._area(), ARROW_SIZE
+        middle = area.center()
+        return {
+            (-1, 0): QRectF(area.left() + 8, middle.y() - size / 2, size, size),
+            (1, 0): QRectF(area.right() - 8 - size, middle.y() - size / 2, size, size),
+            (0, -1): QRectF(middle.x() - size / 2, area.top() + 8, size, size),
+            (0, 1): QRectF(middle.x() - size / 2, area.bottom() - 8 - size, size, size),
+        }
+
+    def _paint_arrows(self, painter: QPainter) -> None:
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        for (across, down), box in self._arrows().items():
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(0, 0, 0, 120))
+            painter.drawEllipse(box)
+            c, r = box.center(), box.width() * 0.22
+            tip = QPointF(c.x() + across * r, c.y() + down * r)
+            side = QPointF(down * r, across * r)  # across the way it points
+            back = QPointF(c.x() - across * r * 0.6, c.y() - down * r * 0.6)
+            painter.setPen(QPen(QColor("#f0f0f0"), 2.2))
+            painter.drawLine(back + side, tip)
+            painter.drawLine(back - side, tip)
+        painter.restore()
+
+    def _arrow_at(self, position: QPointF) -> Optional[tuple[int, int]]:
+        if not self.magnified or self.image is None:
+            return None
+        return next((way for way, box in self._arrows().items() if box.contains(position)), None)
+
     def _fraction(self, position: QPointF) -> QPointF:
         area = self._area()
         x = min(max((position.x() - area.x()) / area.width(), 0.0), 1.0)
@@ -534,8 +591,22 @@ class LiveView(QWidget):
         if inset is not None and inset.contains(event.position()):
             self.inset_clicked.emit(self.inset[0])
             return
-        if self.image is not None and self.tool not in self.hidden:
+        way = self._arrow_at(event.position())
+        if way is not None:
+            self.pan.emit(*way)
+            return
+        if self.image is not None and self.tool not in self.hidden and not self.magnified:
             self._drag = self._fraction(event.position())
+
+    def mouseDoubleClickEvent(self, event) -> None:
+        inset = self._inset_area()
+        if self.image is None or (inset is not None and inset.contains(event.position())) or self._arrow_at(event.position()) is not None:
+            return
+        if self._drag is not None:  # the first click began a rectangle: a double click draws none
+            self._drag = None
+        point = self._fraction(event.position())
+        x, y = orient.point_back(point.x(), point.y(), self.orientation)
+        self.magnify_at.emit(x, y)
 
     def mouseMoveEvent(self, event) -> None:
         if self._drag is None:

@@ -52,7 +52,7 @@ splits into two kinds of field, and they are read differently:
 
 | | Standard fields | TetherInvert fields |
 |---|---|---|
-| What | camera, lens, capture time, ISO, exposure, creator, copyright, caption, keywords | *TetherInvert Film* (film stock, format, box speed, EI, developer, dates) and *TetherInvert Scan* (roll, frame, scanning rig, flat field, a print's base and corrections) |
+| What | camera, lens, capture time, ISO, exposure, creator, copyright, caption, keywords | *TetherInvert Film* (film stock, format, box speed, EI, developer, dates) and *TetherInvert Scan* (roll, frame, scanning rig, pixel shift, flat field, a print's base and corrections) |
 | Where | Lightroom's usual Metadata panel | choose **TetherInvert** at the top of the Metadata panel |
 | Read by | Lightroom itself | the plug-in only: Lightroom never fills a plug-in's fields by itself |
 

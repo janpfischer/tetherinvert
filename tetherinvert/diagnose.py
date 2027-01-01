@@ -10,7 +10,8 @@ from importlib import metadata
 from pathlib import Path
 from typing import Callable
 
-from . import __version__
+from . import __version__, logfile
+from .calibrate import shutter_name
 from .paths import home
 from .raw import decoder_version, explain, sniff
 
@@ -25,6 +26,7 @@ def versions() -> list[str]:
         lines.append(f"camera library: libgphoto2 {gphoto2.gp_library_version(gphoto2.GP_VERSION_SHORT)[0]}, python-gphoto2 {gphoto2.__version__}")
     except Exception as exc:
         lines.append(f"camera library: not usable ({exc})")
+    lines.append(f"log: {logfile.current()} (one file a day, kept {logfile.KEEP_DAYS} days)")
     for name in ("numpy", "tifffile", "opencv-python-headless", "pyserial", "PySide6"):
         try:
             lines.append(f"{name} {metadata.version(name)}")
@@ -93,9 +95,12 @@ def take_test_shot(camera, light, say: Callable[[str], None]) -> bool:
         say("\nRESULT: no camera, so no test shot.")
         return False
     say(f"camera: {camera.model}")
+    for note in getattr(camera, "notes", []):
+        say(f"  {note}")
     say(f"light:  {light.describe() if light is not None else 'not connected: the test shot is taken in whatever light there is'}")
     for key in ("iso", "shutter", "aperture"):
-        say(f"{key}: {camera.get(key) or 'not settable from here'}")
+        value = camera.get(key)
+        say(f"{key}: {(shutter_name(value) if key == 'shutter' else value) if value else 'not settable from here'}")
 
     if light is not None:
         light.set(30, 30, 30)

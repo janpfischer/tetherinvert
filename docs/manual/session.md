@@ -44,6 +44,13 @@ contact sheet. A new roll's fields are kept until its session starts, and writte
 
 The window opens **Scan**. Nothing is shot yet.
 
+The button, and **Scan** in the rail, wait for the camera, and for the Scanlight if the preset uses it; the
+line above the button says what to connect. A preset for your own light needs only the camera.
+
+For a camera that can move its sensor between shots, *Camera* offers **Pixel shift**: with 4 shots
+every pixel gets its own red, green and blue, with 16 also twice the pixels each way. It is shown once
+you have switched it on for the camera under **Cameras**. See [Pixel shift](pixel-shift.md).
+
 ## 4. The flat field
 
 The session's first step, beside the live view:
@@ -90,7 +97,7 @@ come into the page, and the button reads **Continue session**.
 3. The rolls in the folder; the one on the page reads *Chosen*.
 
 Numbering carries on. A roll always continues with its own copy of its preset, even if that preset
-has been recalibrated since.
+has been recalibrated since, and with its own [Pixel shift](pixel-shift.md) choice, which you can change.
 
 **Continue session** is on **Scan** too, where **End session** was: pick the roll with the roll
 picker, continue, and settle its flat field. For a roll not started yet, Scan's button reads **New

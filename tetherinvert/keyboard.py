@@ -26,11 +26,13 @@ GROUPS = {  # fill, outline, the legend's words
     "orient": ("#e3f1dc", "#6aa84f", "Turn and mirror: the live view, or the frame shown"),
     "adjust": ("#fde3cf", "#e8590c", "Corrections, on a frame (Shift: the other way)"),
     "frame": ("#efe4f6", "#9467bd", "On a frame"),
+    "live": ("#fff1c9", "#c9a227", "On the live view"),
 }
 CORRECTIONS = {"d": "D", "c": "C", "m": "M", "y": "Y", "grad": "Contrast", "tone": "Tone"}  # viewer.KEYS' names as the Develop column shows them
 KEYS = {  # the key's name on the drawing: (group, what it does)
     "esc": ("any", "Live view"), "tab": ("any", "Last frame"), "space": ("any", "Scan"),
     "N": ("orient", "Turn"), "M": ("orient", "Mirror"),
+    "=": ("live", "Magnify +"), "-": ("live", "Magnify −"),
     "Y": ("adjust", "Sat"),  # the key right of T, by its place (viewer.saturation_key); Y on this drawing's US layout
     "H": ("frame", "Hold"), "X": ("frame", "Reset"), "C": ("frame", "Compare"), "V": ("frame", "⌘ Paste"), "L": ("frame", "Metadata"),
     "delete": ("frame", "Delete frame"),
@@ -49,6 +51,8 @@ NOTES = [
     "Tab: on the live view, hold it to see the last frame scanned; on a frame, back to the live view.   C: hold to see the frame without its corrections.",
     "⌘C copies the frame's base and corrections, ⌘V pastes them on another frame, ⇧⌘V only the base and the black, grey and white handles.",
     "esc (or Home) goes back to the live view.   Space scans the next frame in a session.   Hold a correction key to run its value up.",
+    "On the live view, double-click to magnify there, and again for the whole frame (or esc); + and − (= and - here) change how much.",
+    "Magnified, the arrow keys move the magnified part (held, they keep moving it), as do the arrows at the live view's edges.",
 ]
 
 
@@ -104,7 +108,7 @@ def svg() -> str:
         x, top = PAD + (i % 2) * 470, y + 20 + (i // 2) * 30
         rect(x, top, 22, 22, fill, stroke, r=5, line=2)
         text(x + 32, top + 16, words, 13, 500, "#333")
-    line = y + 100
+    line = y + 40 + 30 * ((len(GROUPS) + 1) // 2)  # under the legend's rows
     for note in NOTES:
         text(PAD, line, note, 13, 400, "#444")
         line += 22

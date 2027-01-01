@@ -24,10 +24,11 @@ import sys
 import time
 from pathlib import Path
 
-from . import metadata, paths
-from .calibrate import CalibrationError, Roi, WrongColour
+from . import logfile, metadata, paths
+from .calibrate import CalibrationError, Roi, WrongColour, shutter_name
 from .invert import BASES
 from .kinds import EXPOSURES, KINDS
+from .pixelshift import SIZES
 from .session import (
     NoLight,
     PresetStore,
@@ -40,6 +41,7 @@ from .session import (
     clipping,
     delete_frame,
     frame_files,
+    ManualIso,
     open_device,
     render,
     render_roll,
@@ -65,6 +67,16 @@ def reminder(preset) -> str:
 
 
 NEGATIVE_HELP = "also save the linear negative (not inverted, gamma 1.0) in the roll's negative/ folder"
+PIXEL_SHIFT_HELP = (
+    "shots per exposure with the camera's Pixel Shift on, set to as many in its menu with no delay: 4 gives every pixel its own "
+    "colours, 16 also twice the pixels each way; kept for the roll, which is scanned so until set again"
+)
+PIXEL_SHIFT_CHOICES = ("off", *map(str, SIZES))
+
+
+def shots_of(choice: str) -> int:
+    """--pixel-shift's choice as the roll keeps it: shots per exposure, 0 for off."""
+    return 0 if choice == "off" else int(choice)
 
 
 def rectangle(text: str) -> list[float]:
@@ -134,6 +146,7 @@ def build_parser() -> argparse.ArgumentParser:
     flat.add_argument("roll", type=Path)
     flat.add_argument("--preset", required=True)
     flat.add_argument("--yes", action="store_true", help="do not wait for confirmation that the film is out")
+    flat.add_argument("--pixel-shift", choices=PIXEL_SHIFT_CHOICES, help=PIXEL_SHIFT_HELP + "; the flat field keeps the first shot of each set")
 
     remove = commands.add_parser("delete", help="delete one frame of a roll: its RAW files, TIFFs, print and preview")
     remove.add_argument("roll", type=Path)
@@ -164,6 +177,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     scan.add_argument("--picture", type=rectangle, metavar="X,Y,W,H", help="the picture area; set once per roll")
     scan.add_argument("--compare", action=argparse.BooleanOptionalAction, help="also write each file without the flat field")
+    scan.add_argument("--pixel-shift", choices=PIXEL_SHIFT_CHOICES, help=PIXEL_SHIFT_HELP)
     scan.add_argument("--turn", type=int, choices=(0, 90, 180, 270), default=0, help="turn the frame's files clockwise by this many degrees")
     scan.add_argument("--mirror", action="store_true", help="mirror the frame's files left to right (after turning)")
 
@@ -213,12 +227,21 @@ def main(argv: list[str] | None = None) -> int:
     before = os.environ.get("TETHERINVERT_NO_LIGHT")
     if args.no_light:
         os.environ["TETHERINVERT_NO_LIGHT"] = "1"  # read by session.no_light(), in this process and the window's threads
+    printing = sys.stdout
+    if args.command != "gui":  # the window writes the log file itself
+        logfile.prune()
+        logfile.write(f"tetherinvert {' '.join(argv if argv is not None else sys.argv[1:])}")
+        sys.stdout = logfile.Tee(printing)
     try:
         return run(args)
     except (CalibrationError, ScanError, KeyError, RuntimeError, ValueError) as exc:
-        print(f"error: {exc.args[0] if isinstance(exc, KeyError) else exc}", file=sys.stderr)
+        problem = f"error: {exc.args[0] if isinstance(exc, KeyError) else exc}"
+        print(problem, file=sys.stderr)
+        if args.command != "gui":
+            logfile.write(problem, "warning")
         return 1
     finally:  # as it was: the tests run many commands in one process
+        sys.stdout = printing
         if before is None:
             os.environ.pop("TETHERINVERT_NO_LIGHT", None)
         else:
@@ -404,6 +427,8 @@ def run(args: argparse.Namespace) -> int:
     # Every job needs the camera. A Scanlight kind needs the light too; an own light only the
     # camera, and the Scanlight's port is then left alone.
     camera = open_device(rig, "camera")
+    for note in getattr(camera, "notes", []):
+        print(note)
     try:
         if args.command == "calibrate":
             kind = args.kind or ("white" if args.white else "rgb-together" if args.together else "rgb")
@@ -416,6 +441,8 @@ def run(args: argparse.Namespace) -> int:
     scanner = Scanner(light, camera, log=print)
     from .sim import film_removed, set_by_hand
 
+    held = ManualIso(camera, print)  # Auto ISO off for the job, and back on afterwards
+    held.__enter__()
     try:
         if args.command == "calibrate":
             by_hand = {}
@@ -456,13 +483,18 @@ def run(args: argparse.Namespace) -> int:
             print(f"preset {preset.name!r}: {reminder(preset)}")
             if not args.yes and sys.stdin.isatty():
                 input("take the film out of the holder (leave the holder in place), then press Enter ")
+            roll = Roll.open(args.roll)
+            if args.pixel_shift is not None:
+                roll.set_settings(pixel_shift=shots_of(args.pixel_shift))
             set_by_hand(camera, preset.kind, "O")  # only the simulator
             with film_removed(camera):  # only the simulator needs this
-                flat = scanner.capture_flatfield(Roll.open(args.roll), preset, prompt=prompted(camera, preset.kind, preset.light_note))
+                flat = scanner.capture_flatfield(roll, preset, prompt=prompted(camera, preset.kind, preset.light_note))
             print(f"flat field saved in {args.roll}: the light falls off by up to {flat.falloff():.0%}")
         elif args.command == "scan":
             roll = Roll.open(args.roll)
             given = {key: value for key, value in (("rect", args.picture), ("compare", args.compare)) if value is not None}
+            if args.pixel_shift is not None:
+                given["pixel_shift"] = shots_of(args.pixel_shift)
             if given:
                 roll.set_settings(**given)
             started = time.time()
@@ -481,6 +513,7 @@ def run(args: argparse.Namespace) -> int:
                 print(f"WARNING: {warning}")
             print(f"frame {paths.label(frame.number)} done in {time.time() - started:.1f} s")
     finally:
+        held.__exit__(None, None, None)
         try:
             light.off()
             light.close()
@@ -554,7 +587,8 @@ def status(rig) -> int:
                 continue
             print(f"camera: {device.model}")
             for key in ("iso", "shutter", "aperture"):
-                print(f"{key + ':':9}{device.get(key) or 'not settable from here'}")
+                value = device.get(key)
+                print(f"{key + ':':9}{(shutter_name(value) if key == 'shutter' else value) if value else 'not settable from here'}")
             print("stills:  " + stills_go_to(device))
         finally:
             device.close()

@@ -161,6 +161,11 @@ class DevelopColumn(QWidget):
         places.addWidget(self.handles_button)
         column.addLayout(places)
 
+        self.clipping_indication_box = QCheckBox("Clipping visualisation")
+        self.clipping_indication_box.setChecked(True)
+        self.clipping_indication_box.setToolTip("Enable clipping visualisation for shadows and highlights while dragging")
+        column.addWidget(self.clipping_indication_box)
+
         _divide(column)
         self.reset_button = QToolButton()
         self.reset_button.setText("Reset  X")
@@ -401,7 +406,8 @@ class DevelopPart:
             self._set_edits(self._shown, {**invert.adjustment(self._corrections.of(self._shown)), **dict.fromkeys(names or invert.HANDLES, 0)})
 
     def _mark_cuts(self, on: bool) -> None:
-        """While a handle is dragged, what is cut to black and to white is coloured."""
+        """While a handle is dragged, what is cut to black and to white is coloured, if Clipping visualisation is on."""
+        on = on and self.develop_column.clipping_indication_box.isChecked()
         if on != self._marking:
             self._marking = on
             if self._shown != LIVE:

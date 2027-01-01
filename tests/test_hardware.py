@@ -27,6 +27,7 @@ class Rig:
         self.opened = {"camera": 0, "light": 0}
         self.closed = {"camera": 0, "light": 0}
         self.frames = True  # False: the camera answers settings but sends no live-view frames
+        self.auto_iso = False  # the camera's Auto ISO switch
 
     def open(self, which: str):
         if not self.plugged[which]:
@@ -82,6 +83,14 @@ class FakeCamera:
 
     def keeps_card_copy(self) -> bool:
         return False
+
+    def auto_iso(self):
+        return self.rig.auto_iso
+
+    def set_auto_iso(self, on: bool) -> bool:
+        self.rig.check("camera")
+        self.rig.auto_iso = on
+        return True
 
     def close(self) -> None:
         self.rig.closed["camera"] += 1
@@ -277,3 +286,34 @@ def test_scanning_without_a_camera_is_refused_by_name(monkeypatch, capsys, tmp_p
     monkeypatch.setattr(sim.Bench, "camera", lambda self: (_ for _ in ()).throw(Gone("no camera on the bus")))
     assert cli(["--sim", "scan", str(tmp_path / "Roll"), "--preset", "none"]) == 1
     assert session.MISSING["camera"] in capsys.readouterr().err
+
+
+def test_auto_iso_is_held_off_while_a_session_or_calibration_runs_and_put_back_after(bench):
+    said = []
+    bench.hardware.message.connect(said.append)
+    bench.rig.auto_iso = True
+    bench.tick()
+    bench.hardware.hold(True)
+    assert bench.rig.auto_iso is False and any("Auto ISO switched off" in text for text in said)
+    bench.hardware.hold(True)  # asked again: nothing changes
+    bench.hardware.hold(False)
+    assert bench.rig.auto_iso is True and said[-1] == "Auto ISO switched back on."
+
+    bench.rig.auto_iso = False  # off in the camera's menu: left alone, and not switched on after
+    bench.hardware.hold(True)
+    bench.hardware.hold(False)
+    assert bench.rig.auto_iso is False
+
+
+def test_a_camera_reconnected_while_held_is_held_again(bench):
+    bench.rig.auto_iso = True
+    bench.tick()
+    bench.hardware.hold(True)
+    bench.rig.frames = False  # the camera stops sending live view: lost
+    bench.tick(times=41)
+    assert bench.said["devices"][-1][0] == "not connected"
+    bench.rig.frames, bench.rig.auto_iso = True, True  # back, with Auto ISO on in its menu again
+    bench.tick(2.1)
+    assert bench.said["devices"][-1][0] == "Fake Camera" and bench.rig.auto_iso is False
+    bench.hardware.hold(False)
+    assert bench.rig.auto_iso is True

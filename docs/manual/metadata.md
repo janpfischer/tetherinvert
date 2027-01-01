@@ -83,7 +83,7 @@ does not always notice the change: see [Lightroom Classic](lightroom.md#after-yo
 | Note (frame), then notes (roll) | `dc:description` | Caption |
 | Keywords: the roll's but those left out, then the frame's | `dc:subject` | Keywords |
 | Film stock, format, box speed, EI, developer, date developed, last day shot | *TetherInvert Film* (`XMP-tetherinvertFilm` in exiftool) | Lightroom, through the plug-in |
-| Roll, frame, file, scanning camera, light, preset, exposure, flat field, scan time, software; for a print its base and corrections | *TetherInvert Scan* (`XMP-tetherinvertScan`) | Lightroom, through the plug-in |
+| Roll, frame, file, scanning camera, light, preset, exposure, pixel shift, flat field, scan time, software; for a print its base and corrections | *TetherInvert Scan* (`XMP-tetherinvertScan`) | Lightroom, through the plug-in |
 
 The standard fields (the first eight rows) are read by any editor that reads XMP. *TetherInvert Film*
 and *TetherInvert Scan* are TetherInvert's own: other programs keep them but don't show them, and

@@ -7,9 +7,16 @@ between two frames, or the leader. Camera and light connected (see [Your rig](ri
 
 ## 1. Frame and focus
 
-Put the strip in the holder and look at the live view on **Scan**. Focus on the grain. The focus readout above the
-live view (*Focus … of best*) is the sharpness as a share of the best seen so far: turn through best
-focus and back until it reads 100 %.
+Put the strip in the holder and look at the live view on **Scan**. Set ISO and aperture in the row
+under the live view (see [Under the live view](rig.md#under-the-live-view)): calibration uses them as
+they are. If the live view is too dark or too bright to focus by, change **Shutter** there; it does not
+change what is calibrated.
+
+Focus on the grain. Double-click the live view where the film is sharpest to magnify there; the arrow
+keys move around, and a double-click (or **Esc**) shows the whole frame again. The focus readout above the live view (*Focus … of best*) is the sharpness
+as a share of the best seen so far: turn through best focus and back until it reads 100 %. It starts
+over each time you magnify or move the magnified part, after a moment in which it reads *Focus —*
+(the camera takes that long to show the new part).
 
 ## 2. Open the wizard
 
@@ -27,7 +34,7 @@ roll stays as it is until the wizard is done; **Cancel** or **Finish** bring bac
 
 1. Type the film's name, as you want to see it in the preset list: *Portra 400*.
 2. Choose the light: **Scanlight**, or **Own light** for any other light (see [Lights](lights.md)).
-3. Choose the film type. For colour negative with a Scanlight: **Colour: R, G, B one by one (3 shots)**.
+3. Choose the film type. For colour negative with a Scanlight: **Colour: R, G, B one by one (3 exposures)**.
    For black and white: **Black and white: white LED**.
 4. Click **Next**.
 
@@ -35,6 +42,10 @@ A name that exists already (in any upper or lower case) is replaced; the wizard 
 happens.
 
 ## 4. Tell it what the camera cannot
+
+This step appears only when there is something to tell: a setting the camera does not report, or your
+own light. With a Scanlight and a camera that reports ISO and aperture, the wizard goes straight on to
+the film base.
 
 <img src="img/calibrate-3-camera.png" width="400" alt="Step 2 of the wizard: the f-stop asked for">
 
@@ -86,8 +97,9 @@ exposure: open the aperture*), and **Back** takes you to the rectangle.
 2. Its settings. What you have to set yourself is marked *set this yourself*.
 3. The film base: the live view around the rectangle when you calibrated, and how close each channel
    came to the sensor's ceiling (the red line); calibration aims at the dotted line.
-4. **Recalibrate…** runs the wizard again from the camera step, with the same name, film type and
-   rectangle. **Delete…** removes the preset, after asking.
+4. **Recalibrate…** puts the camera back on the preset's ISO and aperture and runs the wizard again
+   from the camera step (or the film base, when there is nothing to tell), with the same name, film
+   type and rectangle. **Delete…** removes the preset, after asking.
 5. **Start a roll with Portra 400** opens Roll with the preset chosen.
 
 Rolls already scanned keep their own copy of a preset, so recalibrating or deleting it never changes

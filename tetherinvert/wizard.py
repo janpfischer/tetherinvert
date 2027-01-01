@@ -20,7 +20,7 @@ from typing import Optional
 import numpy as np
 
 from . import kinds
-from .calibrate import BRIGHT_NOTE, BRIGHT_S, FACTORY_DEFAULT, FACTORY_NOTE, TARGET, Histogram, Step as Shot, true_seconds
+from .calibrate import BRIGHT_NOTE, BRIGHT_S, FACTORY_DEFAULT, FACTORY_NOTE, TARGET, Histogram, Step as Shot, shutter_name, true_seconds
 from .raw import FULL
 
 FILM, CAMERA, FILM_BASE, CALIBRATE = "film", "camera", "film base", "calibrate"
@@ -121,6 +121,26 @@ class Wizard:
     def light_note(self) -> str:
         """An own light's description and setting, as noted in W2: stored in the preset."""
         return self.values.get("light", "").strip()
+
+    def camera_step_needed(self) -> bool:
+        """W2 asks for what the camera does not report and for an own light's note. With a Scanlight
+        and a camera that reports everything (set under the live view) it has nothing to ask."""
+        return not self.camera or bool(self.unknown) or not kinds.KINDS[self.kind].scanlight
+
+    def fit(self) -> None:
+        """W2 among the steps while it is needed, left out while not. The step shown stays; W2
+        left out while shown gives way to the step after it. Only while nothing runs."""
+        if self.state != EDITING or self.shooting:
+            return
+        keys = [step.key for step in self.steps]
+        showing = self.step.key
+        if self.camera_step_needed() and CAMERA not in keys:
+            self.steps.insert(self.index(FILM_BASE), STEPS[CAMERA])
+            self.at = self.index(showing)
+        elif not self.camera_step_needed() and CAMERA in keys:
+            at = self.index(CAMERA)
+            del self.steps[at]
+            self.at = at if showing == CAMERA else self.index(showing)
 
     # ----- where it is -----
 
@@ -243,11 +263,11 @@ class Wizard:
         """W4's list of stages: (text, 'done', 'now' or 'todo'). A kind whose levels come from the
         light has no trimming: the shutter is all there is to find."""
         reached = [shot.stage for shot in self.shots]
-        shutter = next((shot.shutter for shot in self.shots if shot.stage == "shutter"), "")
+        shutter = next((shutter_name(shot.shutter) for shot in self.shots if shot.stage == "shutter"), "")
         kind = kinds.KINDS[self.kind]
         if kind.prompted:  # own-rgb: shot at the colour steps; Calibrate only saves
             done = [letter for letter in kind.exposures if letter in self.colour_shots]
-            shutters = " · ".join(f"{letter} {self.colour_shots[letter]['shutter']}" for letter in done)
+            shutters = " · ".join(f"{letter} {shutter_name(self.colour_shots[letter]['shutter'])}" for letter in done)
             rows = [
                 ("Shoot red, green and blue, each by hand", "done" if len(done) == len(kind.exposures) else "now" if done or self.shooting else "todo"),
                 (f"A shutter per colour: {shutters} s" if done else "A shutter per colour", "done" if len(done) == len(kind.exposures) else "todo"),
@@ -281,7 +301,7 @@ class Wizard:
                 latest[channel] = shot.histogram
             stage = shot.stage if shot.stage in ("probe", "check") else "trim"
             level = f", level {shot.level}" if shot.level else ""  # a light that stays as it is has none of its own
-            caption = f"Last shot: {colour_name(shot.colour)} {stage}{level}, {shot.shutter} s"
+            caption = f"Last shot: {colour_name(shot.colour)} {stage}{level}, {shutter_name(shot.shutter)} s"
         return latest, caption
 
     def clipping(self) -> str:
@@ -319,13 +339,13 @@ def replace_note(name: str, kind: str, existing) -> str:
 def result(preset) -> list[tuple[str, str]]:
     """W4's result: (label, value) per line, from the saved preset."""
     by_hand = lambda key, value: f"{value} by hand" if key in preset.by_hand else value  # noqa: E731
-    exposure = [f"{preset.shutter} s"]
+    exposure = [f"{shutter_name(preset.shutter)} s"]
     exposure += [by_hand("iso", f"ISO {preset.iso}")] if preset.iso else []
     exposure += [by_hand("aperture", preset.aperture)] if preset.aperture else ["f-stop not recorded"]
     r, g, b, w = preset.levels
     kind = kinds.KINDS[preset.kind]
     if preset.shutters:  # own-rgb: a shutter per colour
-        exposure[0] = " · ".join(f"{letter} {preset.shutters[letter]}" for letter in kind.exposures) + " s"
+        exposure[0] = " · ".join(f"{letter} {shutter_name(preset.shutters[letter])}" for letter in kind.exposures) + " s"
     base = " · ".join(f"{name} {value / FULL:.0%}" for name, value in zip(CHANNELS, preset.base, strict=True))
     if kind.scanlight:
         leds = f"R {r} · G {g} · B {b}" if kind.colour else f"White {w}"

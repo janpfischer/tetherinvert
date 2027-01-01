@@ -471,7 +471,9 @@ def main() -> None:
 
         print("The window")
         live_tools = [window.live_page.picture_tool, window.live_page.live_orientation]  # not the focus reading: the badge goes there
-        shot("window", window, [window.rail, window.header.picker, live_tools, window.view, window.strip, window.side, window.log_bar], width=2000)
+        settings = [window.live_page.camera_row.boxes[key] for key in ("iso", "aperture", "shutter")]  # the badge in the gap after them
+        marked = [window.rail, window.header.picker, live_tools, At(window.view, "tr"), At(window.strip, "tr"), window.side, window.log_bar, settings]
+        shot("window", window, marked, width=2000)
         dark(True)
         shot("window-dark", window, width=2000)
         dark(False)
@@ -505,7 +507,7 @@ def main() -> None:
         QTest.mouseMove(picture, middle - QPoint(0, 50))
         QTest.mouseRelease(picture, Qt.MouseButton.LeftButton, pos=middle - QPoint(0, 50))
         settle(1.0)
-        shot("develop-2-handles", window, [bar.base_buttons["converted"], bar.tone_scale], crop=[*bar.base_buttons.values(), bar.tone_scale, bar.handles_button])
+        shot("develop-2-handles", window, [bar.base_buttons["converted"], bar.tone_scale], crop=[*bar.base_buttons.values(), bar.tone_scale, bar.handles_button, bar.clipping_indication_box])
         bar.handles_button.click()
         plain, shift = Qt.KeyboardModifier.NoModifier, Qt.KeyboardModifier.ShiftModifier
         for key, modifier in ((Qt.Key.Key_Q, plain), (Qt.Key.Key_Q, plain), (Qt.Key.Key_D, plain), (Qt.Key.Key_G, shift)):
@@ -575,7 +577,7 @@ def main() -> None:
         print("The rail, Lightroom Classic and the devices")
         rail["develop"].click()
         settle(1.0)
-        shot("window-rail", window, [At(rail[name], "tl") for name in ("scan", "develop", "presets", "lightroom", "devices")], crop=[window.rail],
+        shot("window-rail", window, [At(rail[name], "tl") for name in ("scan", "develop", "presets", "cameras", "lightroom", "devices")], crop=[window.rail],
              cut=(rail["finish"], rail["presets"]))  # fmt: skip
         lr = window.lightroom_panel
         lr.lightroom_button.click()

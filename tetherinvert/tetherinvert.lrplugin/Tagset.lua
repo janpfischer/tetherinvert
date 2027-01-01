@@ -13,6 +13,7 @@ return {
     'com.adobe.separator',
     { 'com.adobe.label', label = 'TetherInvert Scan' },
     P .. 'scanRoll', P .. 'scanFrame', P .. 'scanFile', P .. 'scanCamera', P .. 'scanLight', P .. 'scanPreset',
-    P .. 'scanExposure', P .. 'scanFlatField', P .. 'scanTime', P .. 'scanBase', P .. 'scanCorrections', P .. 'scanSoftware',
+    P .. 'scanExposure', P .. 'scanPixelShift', P .. 'scanFlatField', P .. 'scanTime', P .. 'scanBase', P .. 'scanCorrections',
+    P .. 'scanSoftware',
   },
 }

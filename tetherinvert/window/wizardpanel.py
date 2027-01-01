@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (
 )  # fmt: skip
 
 from .. import kinds, wizard as rules
-from ..calibrate import HISTOGRAM_BINS, HISTOGRAM_STOPS, TARGET, Histogram
+from ..calibrate import HISTOGRAM_BINS, HISTOGRAM_STOPS, TARGET, Histogram, shutter_name
 
 CHANNEL_COLOURS = ("#d0504a", "#4ea35a", "#4f74c9")  # sensor channels R, G, B in the histogram: clear on light and dark ground alike
 CEILING_COLOUR = "#d9534f"  # the sensor's ceiling, the red of error messages
@@ -303,13 +303,13 @@ class WizardPanel(QWidget):
         self.colour_problem.setWordWrap(True)
         self.colour_problem.setStyleSheet(f"color: {CEILING_COLOUR};")
         column.addWidget(self.colour_problem)
-        column.addWidget(muted(QLabel("Touch only the light's controls, never the holder or the stand: the three shots are aligned for small "
+        column.addWidget(muted(QLabel("Touch only the light's controls, never the holder or the stand: the three exposures are aligned for small "
                                       "shifts, not for a turn. Space shoots too.")))  # fmt: skip
         column.addStretch(1)
         return page
 
     def _light_chosen(self, group: str) -> None:
-        """The other light: the same mode of its three (colour in 3 shots, 1 shot, black and white)."""
+        """The other light: the same mode of its three (colour in 3 exposures, 1, black and white)."""
         now = next((kind for kind, button in self.kind_buttons.items() if button.isChecked()), "rgb")
         if kinds.KINDS[now].group != group:
             self.kind_buttons[kinds.same_mode(now, group)].setChecked(True)
@@ -437,7 +437,7 @@ class WizardPanel(QWidget):
         self.colour_prompt.setText(
             f"Shooting {name}…" if wizard.shooting else f"Set your light to <b>{name} only</b>, at full or the setting you noted{setting}, then <b>Shoot</b>."
         )
-        done = [f"{kinds.EXPOSURES[key].name}: {shot['shutter']} s" for key, shot in wizard.colour_shots.items()]
+        done = [f"{kinds.EXPOSURES[key].name}: {shutter_name(shot['shutter'])} s" for key, shot in wizard.colour_shots.items()]
         self.colour_done.setText(("Done: " + ", ".join(done)) if done else "")
         self.colour_problem.setText(wizard.shot_problem)
         self.colour_problem.setVisible(bool(wizard.shot_problem))

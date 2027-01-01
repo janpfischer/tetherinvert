@@ -6,13 +6,13 @@ no code compares kind strings.
 
 The Scanlight has three ways to light a frame, and an own light the same three:
 
-                     colour, 3 shots    colour, 1 shot    black and white
+                     colour, 3 exp.     colour, 1 exp.    black and white
     Scanlight        rgb                rgb-together      white
     Own light        own-rgb            own-colour        own-bw
 
 An own light is set by the operator, never by TetherInvert, which then controls only the camera:
 nothing is sent to a Scanlight for an own kind, not even a framing light. With own-rgb the
-operator switches the light to each colour for every shot, prompted (`prompted`).
+operator switches the light to each colour for every exposure, prompted (`prompted`).
 
 An exposure is named by its file letter (Roll_001_R.ARW): which LEDs it lights, and which sensor
 channels it is for. No Qt.
@@ -63,7 +63,7 @@ class Kind:
 
     @property
     def prompted(self) -> bool:
-        """The operator sets the light to each colour by hand, prompted before every shot (own-rgb)."""
+        """The operator sets the light to each colour by hand, prompted before every exposure (own-rgb)."""
         return not self.scanlight and not self.single
 
     @property
@@ -102,28 +102,28 @@ class Kind:
 
 KINDS = {
     "rgb": Kind(
-        "Colour: R, G, B one by one (3 shots)", "Three exposures: red, green, blue. Each LED gets its own level, so the film base is white.",
+        "Colour: R, G, B one by one (3 exposures)", "Three exposures: red, green, blue. Each LED gets its own level, so the film base is white.",
         "colour", "Colour film", "each colour", ("R", "G", "B"), colour=True, scanlight=True, from_light=False,
     ),
     "rgb-together": Kind(
-        "Colour: the light's colour default (1 shot)",
+        "Colour: the light's colour default (1 exposure)",
         "One exposure, red, green and blue lit together at the default stored in the light. Only the brightest channel's film base "
         "reaches 90 %; crosstalk between the colours is not corrected.",
-        "one-shot colour", "Colour film, one shot", "the colour default", ("RGB",), colour=True, scanlight=True, from_light=True,
+        "colour in one exposure", "Colour film, one exposure", "the colour default", ("RGB",), colour=True, scanlight=True, from_light=True,
     ),
     "white": Kind(
         "Black and white: white LED", "One exposure under the white LED", "black and white", "Black-and-white film", "the white light", ("W",),
         colour=False, scanlight=True, from_light=False,
     ),
     "own-rgb": Kind(
-        "Colour: R, G, B by hand (3 shots)",
+        "Colour: R, G, B by hand (3 exposures)",
         "Three exposures. Before each you set your light to red, green or blue only, at full (or the setting you note). Each "
         "colour gets its own shutter.",
         "own light, colour by hand", "Colour film, own light, R, G, B by hand", "each colour", ("R", "G", "B"),
         colour=True, scanlight=False, from_light=False, group="Own light",
     ),
     "own-colour": Kind(
-        "Colour: fixed light (1 shot)", "One exposure under your light as it is set: a white panel, an RGB light with all colours "
+        "Colour: fixed light (1 exposure)", "One exposure under your light as it is set: a white panel, an RGB light with all colours "
         "on, or a colour negative light. Crosstalk is not corrected.",
         "own light, colour", "Colour film, own light", "your light", ("O",), colour=True, scanlight=False, from_light=False, group="Own light",
     ),
@@ -136,7 +136,7 @@ GROUPS = ("Scanlight", "Own light")  # W1's first question
 
 
 def same_mode(kind: str, group: str) -> str:
-    """The kind of `group` lit the same way: colour in three shots, in one, or black and white
+    """The kind of `group` lit the same way: colour in three exposures, in one, or black and white
     (W1, when the light is changed)."""
     ours = [name for name, entry in KINDS.items() if entry.group == KINDS[kind].group]
     return [name for name, entry in KINDS.items() if entry.group == group][ours.index(kind)]

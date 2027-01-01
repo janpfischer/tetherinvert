@@ -33,9 +33,10 @@ from typing import Callable, Optional
 
 import numpy as np
 
+from .camera import FIXED_ADVICE
 from .kinds import EXPOSURES, KINDS
 from .paths import home
-from .raw import FULL, RawError, clipped_fraction, decode_linear
+from .raw import FULL, RawError, clipped_fraction, decode_linear, raw_iso
 
 TARGET = 0.90  # of full scale, for the 99.9th percentile of the base
 TOLERANCE = 0.03
@@ -68,6 +69,10 @@ BRIGHT_NOTE = (
 THIRDS = ("1/1000", "1/800", "1/640", "1/500", "1/400", "1/320", "1/250", "1/200", "1/160", "1/125", "1/100", "1/80", "1/60", "1/50",
           "1/40", "1/30", "1/25", "1/20", "1/15", "1/13", "1/10", "1/8", "1/6", "1/5", "1/4", "1/3", "0.4", "1/2", "0.6", "0.8", "1",
           "1.3", "1.6", "2")  # fmt: skip
+# The names a shutter is shown by, whatever the camera calls it (0.0333s, 10/25, 4/10): the third
+# stops from the fastest to the slowest a camera offers, as most cameras print them.
+NAMES = ("1/8000", "1/6400", "1/5000", "1/4000", "1/3200", "1/2500", "1/2000", "1/1600", "1/1250") + THIRDS + (
+    "2.5", "3", "4", "5", "6", "8", "10", "13", "15", "20", "25", "30")  # fmt: skip
 OWN_GUESS_S = 1 / 30  # an own light's first probe: nothing is known about its brightness, the probe walks from here
 PROBE_MIN, PROBE_MAX = 0.05, 0.95  # a probe must land in this window to measure k
 # Starting guess for a colour negative at ISO 100, f/8 (level * seconds per channel).
@@ -217,6 +222,38 @@ def shutter_seconds(label: str) -> float:
     return float(text)
 
 
+def shutter_name(label: str) -> str:
+    """A shutter as it is shown: the camera's label ('0.0333s', '10/25', '4/10') by the name most
+    cameras print for that speed ('1/30', '0.4'). A label that is no speed ('Bulb') stays as it is,
+    and so does a speed off the third-stop ladder, written the common way."""
+    try:
+        seconds = shutter_seconds(label)
+    except ValueError:
+        return label
+    if seconds <= 0:
+        return label
+    nearest = min(NAMES, key=lambda name: abs(math.log2(shutter_seconds(name) / seconds)))
+    decimals = re.search(r"\.(\d+)", label)  # Nikon's 0.0001s is 1/8000 rounded to four places
+    rounding = 0.5 * 10 ** -len(decimals.group(1)) / seconds if decimals else 0.0
+    if abs(shutter_seconds(nearest) / seconds - 1) <= max(0.08, rounding):
+        return nearest
+    return f"1/{round(1 / seconds)}" if seconds < 0.3 else f"{seconds:.2g}"
+
+
+def iso_problem(path: Path, expected: str) -> str:
+    """Why a shot was not taken at the ISO the camera was set to, '' when it was. Some bodies report
+    the ISO they were set to while their Auto ISO shoots another; the RAW says which it was. Nothing
+    is said when the RAW or the setting gives no ISO."""
+    shot = raw_iso(path)
+    wanted = re.sub(r"[^0-9]", "", expected or "")
+    if shot is None or not wanted or shot == int(wanted):
+        return ""
+    return f"The camera shot at ISO {shot}, not at ISO {wanted} as it was set: it chose its own ISO."
+
+
+AUTO_ISO_ADVICE = "Switch off Auto ISO in the camera's menu, then try again."
+
+
 def usable_ladder(labels: list[str], fastest: float = FASTEST_S) -> list[str]:
     """The body's shutter labels inside the usable range, fastest first."""
     parsed = {}
@@ -263,6 +300,16 @@ class Calibrator:
         self.shots = 0
         self._own = False  # an own light: its advice is to turn the light up or down
 
+    def _settable_ladder(self, fastest: float = FASTEST_S) -> list[str]:
+        """The shutters this calibration may use, fastest first. Refused before the first shot when
+        there are none, or when the camera reports a shutter it will not change (its dial)."""
+        if getattr(self._camera, "fixed", lambda key: False)("shutter"):
+            raise CalibrationError("The camera's shutter cannot be set from here.", FIXED_ADVICE)
+        ladder = usable_ladder(self._camera.choices("shutter"), fastest)
+        if not ladder:
+            raise CalibrationError("The camera offers no settable shutter speeds.", "Put it in manual mode (M).")
+        return ladder
+
     def _advice(self, which: str) -> str:
         return OWN_ADVICE[which] if self._own else OVER if which == "over" else UNDER
 
@@ -273,9 +320,7 @@ class Calibrator:
         return f"{channel.name} channel:" if channel.led is not None else f"{channel.name} exposure:"
 
     def run(self, roi: Roi, kind: str = "rgb", target: float = TARGET) -> Calibration:
-        self._ladder = usable_ladder(self._camera.choices("shutter"))
-        if not self._ladder:
-            raise CalibrationError("The camera offers no settable shutter speeds.", "Put it in manual mode (M).")
+        self._ladder = self._settable_ladder()
         goal = target * FULL
         self._own = not KINDS[kind].scanlight
         if KINDS[kind].fixed:  # the light's colour default, or the operator's light as it is: the shutter alone
@@ -323,9 +368,7 @@ class Calibrator:
         """One colour of a prompted kind (own-rgb), the operator's light set to it alone at full:
         its own shutter, the film base in its channel 0 to 1/3 stop under the target. A shot of
         another colour is refused (WrongColour)."""
-        self._ladder = usable_ladder(self._camera.choices("shutter"))
-        if not self._ladder:
-            raise CalibrationError("The camera offers no settable shutter speeds.", "Put it in manual mode (M).")
+        self._ladder = self._settable_ladder()
         self._own = not KINDS[kind].scanlight
         (channel,) = [channel for channel in channels(kind) if channel.name == letter]
         return self._shutter_only(channel, roi, target * FULL)
@@ -384,7 +427,7 @@ class Calibrator:
                 raise CalibrationError(what, self._advice("under"))
         shutter = self._ladder[at]
         self._progress(Step("shutter", shutter=shutter))
-        self._log(f"{what} shutter {shutter}, film base at {reading.signal / FULL:.1%} in the brightest channel")
+        self._log(f"{what} shutter {shutter_name(shutter)}, film base at {reading.signal / FULL:.1%} in the brightest channel")
         return shutter, reading
 
     def bare_light(
@@ -404,9 +447,7 @@ class Calibrator:
         An own light is shot down to FLAT_FASTEST_S, not FASTEST_S; `letters` shoots only
         some colours (own-rgb: one per prompt, the operator having set the light to it)."""
         self._own = not KINDS[kind].scanlight
-        self._ladder = usable_ladder(self._camera.choices("shutter"), FLAT_FASTEST_S if self._own else FASTEST_S)
-        if not self._ladder:
-            raise CalibrationError("The camera offers no settable shutter speeds.", "Put it in manual mode (M).")
+        self._ladder = self._settable_ladder(FLAT_FASTEST_S if self._own else FASTEST_S)
         planes, worked = [], {}
         self._stage = "bare"
         try:
@@ -429,7 +470,7 @@ class Calibrator:
             actual = level * true_seconds(shutter)
             clipped = reading.clipped > CLIP_BUDGET or reading.signal >= PROBE_MAX * FULL
             if not clipped and FLAT_MIN * FULL <= reading.signal <= FLAT_MAX * FULL:
-                self._log(f"{channel.name}: bare light at level {level}, {shutter} s, {reading.signal / FULL:.0%} of full scale")
+                self._log(f"{channel.name}: bare light at level {level}, {shutter_name(shutter)} s, {reading.signal / FULL:.0%} of full scale")
                 return actual
             if clipped or reading.signal > goal:
                 if actual <= lowest * 1.01:
@@ -490,9 +531,13 @@ class Calibrator:
         self._light.set(*channel.light(level))
         time.sleep(self._settle_s)
         if not self._camera.set("shutter", shutter):
-            raise CalibrationError(f"The camera did not accept shutter {shutter}.", "Put it in manual mode (M).")
+            raise CalibrationError(f"The camera did not accept shutter {shutter_name(shutter)}.", "Put it in manual mode (M).")
         path = self._camera.capture(self._scratch / "calibration")
         self.shots += 1
+        if self.shots == 1:  # one shot tells whether the camera keeps the ISO it was set to
+            problem = iso_problem(path, self._camera.get("iso") or self.stated.get("iso", ""))
+            if problem:
+                raise CalibrationError(problem, AUTO_ISO_ADVICE)
         try:
             image = decode_linear(path, half=True)
         except RawError as exc:

@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1016 652" width="1016" height="652" font-family="-apple-system, BlinkMacSystemFont, 'Helvetica Neue', Helvetica, Arial, sans-serif">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1016 726" width="1016" height="726" font-family="-apple-system, BlinkMacSystemFont, 'Helvetica Neue', Helvetica, Arial, sans-serif">
 <title>TetherInvert keyboard shortcuts</title>
-<rect width="1016" height="652" rx="14" fill="#ffffff"/>
+<rect width="1016" height="726" rx="14" fill="#ffffff"/>
 <text x="28" y="50" font-size="22" font-weight="700" fill="#1a1a1a">TetherInvert keyboard shortcuts</text>
 <text x="358" y="50" font-size="14" fill="#555">Keys do nothing while you type in a text field.</text>
 <rect x="28.0" y="84.0" width="90.0" height="33.7" rx="7" fill="#dbe9f7" stroke="#5b8fc7" stroke-width="2"/>
@@ -52,10 +52,12 @@
 <text x="612.0" y="155.6" font-size="13" font-weight="400" fill="#9a9a96" text-anchor="start">9</text>
 <rect x="668.0" y="123.7" width="58.0" height="58.0" rx="7" fill="#f4f4f2" stroke="#cfcfcb" stroke-width="1.2"/>
 <text x="676.0" y="155.6" font-size="13" font-weight="400" fill="#9a9a96" text-anchor="start">0</text>
-<rect x="732.0" y="123.7" width="58.0" height="58.0" rx="7" fill="#f4f4f2" stroke="#cfcfcb" stroke-width="1.2"/>
-<text x="740.0" y="155.6" font-size="13" font-weight="400" fill="#9a9a96" text-anchor="start">-</text>
-<rect x="796.0" y="123.7" width="58.0" height="58.0" rx="7" fill="#f4f4f2" stroke="#cfcfcb" stroke-width="1.2"/>
-<text x="804.0" y="155.6" font-size="13" font-weight="400" fill="#9a9a96" text-anchor="start">=</text>
+<rect x="732.0" y="123.7" width="58.0" height="58.0" rx="7" fill="#fff1c9" stroke="#c9a227" stroke-width="2"/>
+<text x="740.0" y="145.7" font-size="17" font-weight="700" fill="#1a1a1a" text-anchor="start">-</text>
+<text x="740.0" y="171.7" font-size="10" font-weight="500" fill="#333" text-anchor="start">Magnify −</text>
+<rect x="796.0" y="123.7" width="58.0" height="58.0" rx="7" fill="#fff1c9" stroke="#c9a227" stroke-width="2"/>
+<text x="804.0" y="145.7" font-size="17" font-weight="700" fill="#1a1a1a" text-anchor="start">=</text>
+<text x="804.0" y="171.7" font-size="10" font-weight="500" fill="#333" text-anchor="start">Magnify +</text>
 <rect x="860.0" y="123.7" width="90.0" height="58.0" rx="7" fill="#efe4f6" stroke="#9467bd" stroke-width="2"/>
 <text x="868.0" y="145.7" font-size="13" font-weight="700" fill="#1a1a1a" text-anchor="start">delete</text>
 <text x="868.0" y="171.7" font-size="11" font-weight="500" fill="#333" text-anchor="start">Delete frame</text>
@@ -191,8 +193,12 @@
 <text x="60.0" y="509.7" font-size="13" font-weight="500" fill="#333" text-anchor="start">Corrections, on a frame (Shift: the other way)</text>
 <rect x="498.0" y="493.7" width="22.0" height="22.0" rx="5" fill="#efe4f6" stroke="#9467bd" stroke-width="2"/>
 <text x="530.0" y="509.7" font-size="13" font-weight="500" fill="#333" text-anchor="start">On a frame</text>
-<text x="28.0" y="543.7" font-size="13" font-weight="400" fill="#444" text-anchor="start">Shift with a key: N turns left · G softer · the key right of T (Y; Z on a German keyboard) less saturation · T tone back · Shift+Q/W/E/R the same as A/S/D/F.</text>
-<text x="28.0" y="565.7" font-size="13" font-weight="400" fill="#444" text-anchor="start">Tab: on the live view, hold it to see the last frame scanned; on a frame, back to the live view.   C: hold to see the frame without its corrections.</text>
-<text x="28.0" y="587.7" font-size="13" font-weight="400" fill="#444" text-anchor="start">⌘C copies the frame's base and corrections, ⌘V pastes them on another frame, ⇧⌘V only the base and the black, grey and white handles.</text>
-<text x="28.0" y="609.7" font-size="13" font-weight="400" fill="#444" text-anchor="start">esc (or Home) goes back to the live view.   Space scans the next frame in a session.   Hold a correction key to run its value up.</text>
+<rect x="28.0" y="523.7" width="22.0" height="22.0" rx="5" fill="#fff1c9" stroke="#c9a227" stroke-width="2"/>
+<text x="60.0" y="539.7" font-size="13" font-weight="500" fill="#333" text-anchor="start">On the live view</text>
+<text x="28.0" y="573.7" font-size="13" font-weight="400" fill="#444" text-anchor="start">Shift with a key: N turns left · G softer · the key right of T (Y; Z on a German keyboard) less saturation · T tone back · Shift+Q/W/E/R the same as A/S/D/F.</text>
+<text x="28.0" y="595.7" font-size="13" font-weight="400" fill="#444" text-anchor="start">Tab: on the live view, hold it to see the last frame scanned; on a frame, back to the live view.   C: hold to see the frame without its corrections.</text>
+<text x="28.0" y="617.7" font-size="13" font-weight="400" fill="#444" text-anchor="start">⌘C copies the frame's base and corrections, ⌘V pastes them on another frame, ⇧⌘V only the base and the black, grey and white handles.</text>
+<text x="28.0" y="639.7" font-size="13" font-weight="400" fill="#444" text-anchor="start">esc (or Home) goes back to the live view.   Space scans the next frame in a session.   Hold a correction key to run its value up.</text>
+<text x="28.0" y="661.7" font-size="13" font-weight="400" fill="#444" text-anchor="start">On the live view, double-click to magnify there, and again for the whole frame (or esc); + and − (= and - here) change how much.</text>
+<text x="28.0" y="683.7" font-size="13" font-weight="400" fill="#444" text-anchor="start">Magnified, the arrow keys move the magnified part (held, they keep moving it), as do the arrows at the live view's edges.</text>
 </svg>

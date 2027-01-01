@@ -21,9 +21,10 @@ from PySide6.QtGui import QImage
 from PySide6.QtWidgets import QApplication, QComboBox, QLineEdit, QPlainTextEdit, QWidget
 
 from .. import development, invert, orient, paths
+from ..camera import nearest_to_full_size
 from ..session import JPEG_DEFAULTS, SHEET_DEFAULTS, Roll, delete_frame, frame_files, has_raws
 from .develop import BASE_LABELS
-from .viewer import KEYS, LIVE, THUMB_EDGE, Request, saturation_key, summary
+from .viewer import FOCUS_SETTLE_S, KEYS, LIVE, THUMB_EDGE, Request, saturation_key, summary
 
 LIVE_MS, LIVE_AWAY_MS = 60, 500  # live view polling: while it is shown, and while a photo is
 INSET_S = 30  # seconds the last scan stays in the live view's corner
@@ -47,6 +48,7 @@ class FramesPart:
         self._tab_down = False  # a Tab press the window acted on, until its release
         self._live_icon_at = 0.0
         self._orientation = dict(orient.UPRIGHT)  # for the next scans: set on the live view, recorded per frame
+        self._zoom_point = (0.5, 0.5)  # where the live view is magnified, in the camera's frame
         self._developments = development.Developments({}, frozenset())  # the strip's roll: each frame's base, points, corrections, orientation
         self._kinds: dict[int, str] = {}  # each frame's kind (kinds.KINDS): C, M, Y and Sat do nothing on black and white
         self._matched = False  # the roll's: prints developed with shared points
@@ -168,7 +170,7 @@ class FramesPart:
             self._developing = number
             self._set_step("develop")  # a frame is looked at in Develop
         elif self._step == "develop":
-            self._set_step("scan")  # the live view is Scan's
+            self._set_step("scan" if self._scan_open() else "develop")  # the live view is Scan's
         if not live and self._target is not None:
             # A rescan waits on the live view only: with a frame shown, Scan (and Space) would
             # otherwise replace a frame other than the one looked at.
@@ -198,11 +200,71 @@ class FramesPart:
             self._ask_picture(number)
         self._update_develop_column()
 
+    def _look_at(self, number: int) -> None:
+        """What the operator picks in the strip or steps to with a key: a frame, or the live view, which
+        is not left for while Scan is closed."""
+        if number == LIVE and self._shown != LIVE and not self._scan_open():
+            self.strip.blockSignals(True)
+            self.strip.select(self._shown)
+            self.strip.blockSignals(False)
+            self.log_bar.show(f"No live view: connect {self._connect_first()} first.")
+            return
+        self._show(number)
+
     def _show_live(self) -> None:
-        """Esc, Home: the live view, on Scan; with the calibration wizard open, which has it, Presets stays."""
+        """Esc, Home: the live view, on Scan; with the calibration wizard open, which has it, Presets stays.
+        On the live view magnified, first the whole frame again."""
+        if self._shown == LIVE and self.view.isVisible() and self._camera.get("magnified"):
+            self._magnify(None)
+            return
+        if not self._scan_open() and self._step != "scan" and not (self._step == "presets" and self._calibrating()):
+            self.log_bar.show(f"No live view: connect {self._connect_first()} first.")
+            return
         self._show(LIVE)
         if self._step != "scan" and not (self._step == "presets" and self._calibrating()):
             self._set_step("scan")
+
+    def _magnify_at(self, x: float, y: float) -> None:
+        """A double click on the live view: magnified there at the step nearest 100 %; magnified, the
+        whole frame again."""
+        steps, now = self.live_page.camera_row.steps(), self._camera.get("magnified")
+        if not steps or self._busy:
+            return
+        if now is not None:
+            self._magnify(None)
+            return
+        self._zoom_point = (min(max(x, 0.0), 1.0), min(max(y, 0.0), 1.0))
+        self._magnify(nearest_to_full_size(steps))
+
+    def _pan(self, across: int, down: int) -> None:
+        """An arrow beside the magnified live view, or an arrow key: the magnified part moved half its
+        width that way, as the picture is seen (turned and mirrored, the camera's frame is not)."""
+        now = self._camera.get("magnified")
+        if now is None or self._busy:
+            return
+        step = (now.span or 0.25) / 2
+        origin = orient.point_back(0.5, 0.5, self._orientation)
+        moved = orient.point_back(0.5 + across * step, 0.5 + down * step, self._orientation)
+        x, y = self._zoom_point[0] + moved[0] - origin[0], self._zoom_point[1] + moved[1] - origin[1]
+        self._zoom_point = (min(max(x, 0.0), 1.0), min(max(y, 0.0), 1.0))
+        self._magnify(now)
+        self.view.reset_focus(FOCUS_SETTLE_S)  # another part of the film: its own best
+
+    def _magnify(self, step) -> None:
+        """The live view at `step` (camera.Magnification) around the point double-clicked last; None:
+        the whole frame."""
+        if not self._busy:
+            self.ask_magnify.emit(step, *self._zoom_point)
+
+    def _step_magnification(self, change: int) -> None:
+        """+ and −: one step more or less, the least back to the whole frame."""
+        steps, now = self.live_page.camera_row.steps(), self._camera.get("magnified")
+        if not steps:
+            return
+        at = next((index for index, step in enumerate(steps) if now is not None and step.value == now.value), -1)
+        to = min(max(at + change, -1), len(steps) - 1)
+        if to != at:
+            self._magnify(steps[to] if to >= 0 else None)
 
     def _set_orientation(self, orientation: dict) -> None:
         """How the next frames are stored, turned and mirrored; the live view shows it already."""
@@ -365,7 +427,7 @@ class FramesPart:
             if kind == QEvent.Type.KeyPress and not event.isAutoRepeat() and not self._typing():
                 if self._shown != LIVE:
                     self._tab_down = True
-                    self._show(LIVE)
+                    self._look_at(LIVE)
                     return True
                 if self._last is not None:
                     self._tab_down = True
@@ -381,6 +443,14 @@ class FramesPart:
             self._orient("mirror" if key == Qt.Key.Key_M else "left" if shift else "right")
             return True
         if self._shown == LIVE:
+            # + and −: how much the live view is magnified. = is + unshifted on an English keyboard.
+            if kind == QEvent.Type.KeyPress and key in (Qt.Key.Key_Plus, Qt.Key.Key_Equal, Qt.Key.Key_Minus) and self.view.isVisible():
+                self._step_magnification(-1 if key == Qt.Key.Key_Minus else 1)
+                return True
+            arrows = {Qt.Key.Key_Left: (-1, 0), Qt.Key.Key_Right: (1, 0), Qt.Key.Key_Up: (0, -1), Qt.Key.Key_Down: (0, 1)}
+            if kind == QEvent.Type.KeyPress and key in arrows and self.view.isVisible() and self._camera.get("magnified"):
+                self._pan(*arrows[key])  # held, it repeats: the part keeps moving
+                return True
             return super().eventFilter(watched, event)
         if kind == QEvent.Type.KeyPress and event.modifiers() & Qt.KeyboardModifier.ControlModifier and key in (Qt.Key.Key_C, Qt.Key.Key_V):  # ⌘ on a Mac
             if not event.isAutoRepeat():
@@ -406,7 +476,7 @@ class FramesPart:
         if key in (Qt.Key.Key_Left, Qt.Key.Key_Right):  # through the strip, wherever the keyboard focus is
             numbers = self.strip.numbers()
             step = -1 if key == Qt.Key.Key_Left else 1
-            self._show(numbers[min(max(numbers.index(self._shown) + step, 0), len(numbers) - 1)])
+            self._look_at(numbers[min(max(numbers.index(self._shown) + step, 0), len(numbers) - 1)])
             return True
         shift = bool(event.modifiers() & Qt.KeyboardModifier.ShiftModifier)
         if key in KEYS or saturation_key(event):  # held keys repeat: that is how a value is run up quickly

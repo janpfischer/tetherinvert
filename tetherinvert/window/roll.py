@@ -26,7 +26,7 @@ from typing import TYPE_CHECKING, Optional
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QActionGroup
 from PySide6.QtWidgets import (
-    QCheckBox, QFileDialog, QFormLayout, QFrame, QHBoxLayout, QLineEdit, QMenu, QMessageBox, QPushButton, QVBoxLayout,
+    QCheckBox, QComboBox, QFileDialog, QFormLayout, QFrame, QHBoxLayout, QLineEdit, QMenu, QMessageBox, QPushButton, QVBoxLayout,
     QWidget,
 )  # fmt: skip
 
@@ -34,6 +34,7 @@ from .. import metadata, paths
 from ..flatfield import FILE as FLAT_FILE
 from ..flatfield import FlatField
 from ..kinds import KINDS
+from ..pixelshift import SIZES
 from ..session import Preset, Roll, frame_pictures
 from ..workers import NOT_CONNECTED
 from . import style
@@ -138,6 +139,26 @@ class RollPage(QWidget):
         self.start_note = style.label()  # what to check on the camera, an own light's setting, a roll's next frame
         self.start_note.setTextFormat(Qt.TextFormat.RichText)
         session_column.addWidget(self.start_note)
+        self.pixel_shift_box = QComboBox()  # shots per exposure as its data, 0 off
+        self.pixel_shift_box.addItem("Off", 0)
+        for size in SIZES:
+            self.pixel_shift_box.addItem(f"{size} shots per exposure", size)
+        self.pixel_shift_box.setToolTip(
+            "The camera moves its sensor between the shots. 4 shots: every pixel gets its own red, green and blue, none interpolated. "
+            "16 shots: as well twice the pixels each way, four times the files and the time. Set the camera's Pixel Shift to as many "
+            "shots, with no delay. A roll continued starts with its own choice."
+        )
+        self.camera_part = QWidget()  # shown for a camera with Pixel Shift switched on under Cameras
+        camera_column, shift_row = QVBoxLayout(self.camera_part), QHBoxLayout()
+        camera_column.setContentsMargins(0, 0, 0, 0)
+        camera_column.setSpacing(session_column.spacing())
+        camera_column.addWidget(style.label("Camera", "heading"))
+        shift_row.addWidget(style.label("Pixel shift"))
+        shift_row.addWidget(self.pixel_shift_box)
+        shift_row.addStretch(1)
+        camera_column.addLayout(shift_row)
+        self.camera_part.hide()
+        session_column.addWidget(self.camera_part)
         session_column.addWidget(style.label("Files", "heading"))
         self.negative_box = QCheckBox("Also save the linear negative (negative/)")
         self.negative_box.setToolTip("The merged exposures as they are: not inverted, no white balance, gamma 1.0, in the roll's negative/ folder.")
@@ -228,6 +249,7 @@ class RollPart:
         self._metadata_for: Optional[str] = None  # the roll whose metadata the form shows: its folder, "" for a roll not started yet
         self._flat_seen: tuple = (None, None, None)  # the last flat field read: its file, the file's time, the FlatField
         self._listed: list[tuple[str, str]] = []  # the folder's rolls as the page lists them
+        self._shift_from: Optional[str] = None  # the roll whose own Pixel shift choice the page took last, so it is taken once
 
     # ----- what the other parts ask -----
 
@@ -259,9 +281,22 @@ class RollPart:
         """The preset of the session running: the roll's own copy, not the store's."""
         return (self._session or {}).get("preset")
 
+    def _pixel_shift(self) -> int:
+        """Shots per exposure as the page has it: one of pixelshift.SIZES with Pixel shift on, else 0; 0 for a camera it is not offered for."""
+        return int(self.roll_page.pixel_shift_box.currentData()) if self._has_pixel_shift() else 0
+
+    def _set_pixel_shift(self, shots: int) -> None:
+        box = self.roll_page.pixel_shift_box
+        box.setCurrentIndex(max(0, box.findData(shots)))  # a size not offered any more: off
+
     def _scanning_preset(self) -> Optional[Preset]:
-        """The preset the light is used with now: the session's, else the one chosen."""
-        return self._session["preset"] if self._session is not None else self._preset()
+        """The preset the light is used with now: the session's, else the one a session would start with,
+        an existing roll's own or the one chosen."""
+        if self._session is not None:
+            return self._session["preset"]
+        folder = self._roll_folder()
+        own = Roll.open(folder).scanned_with() if Roll.state(folder) == "existing" else None
+        return own or self._preset()
 
     # ----- the roll -----
 
@@ -403,6 +438,14 @@ class RollPart:
         if not KINDS[preset.kind].scanlight:
             each = " For every frame you set it to red, green and blue only in turn, as asked." if KINDS[preset.kind].prompted else ""
             lines.append(f"Switch your light on at: <b>{preset.light_note or 'the setting of the calibration'}</b>.{each}")
+        if self._pixel_shift():
+            lines.append(f"Turn Pixel Shift on in the camera's menu: <b>{self._pixel_shift()} shots</b>, no delay.")
+        elif roll is not None and roll.pixel_shift and not self._has_pixel_shift():
+            camera = f"It is not switched on for {self._last_model}" if self._last_model else "No camera is connected"
+            lines.append(
+                f"This roll was scanned with Pixel shift, <b>{roll.pixel_shift} shots</b> per exposure. {camera}, so new frames would be "
+                "single shots. To go on with it, switch it on for the camera under Cameras."
+            )
         if roll is not None:
             lines.append(f"The next frame is number {paths.label(roll.next_number())}.")
         return "<br>".join(lines)
@@ -445,8 +488,11 @@ class RollPart:
                 return
         else:
             return  # no roll name, or a folder that is not a roll: the button says so
+        if not self._has_pixel_shift():
+            self._set_pixel_shift(0)  # what the session does: a choice not shown must not come back in the middle of it
         self._remember()
-        roll = Roll.start(folder, preset, flatfield=False)  # from now on the folder is this roll; its flat field is settled on Scan
+        # From now on the folder is this roll; its flat field is settled on Scan, with the camera's Pixel Shift as chosen here.
+        roll = Roll.start(folder, preset, flatfield=False, pixel_shift=self._pixel_shift())
         if roll.frames and roll.frames[-1].orientation is not None:  # continued: the way up its frames were scanned
             self._set_orientation(roll.frames[-1].orientation)
         if entered:
@@ -467,6 +513,7 @@ class RollPart:
         """Capture flat field: the bare light, on the hardware thread. The session goes on once it is in."""
         if not self._flat_pending() or self._flat_capturing() or self._busy:
             return
+        Roll.open(Path(self._session["folder"])).set_settings(pixel_shift=self._pixel_shift())  # it may have been changed since the start
         self._session.update(capturing=True, problem="")
         self._update_buttons()
         self.ask_flatfield.emit(self._session["folder"], self._session["preset"])
@@ -600,16 +647,24 @@ class RollPart:
         self._update_header(now, preset)
 
         roll = now.roll
+        chosen = str(now.folder) if now.state == "existing" and not now.in_session and roll is not None else None
+        if chosen is not None and chosen != self._shift_from:  # a roll to continue: its own Pixel shift choice, once; the operator may change it
+            self._shift_from = chosen
+            self._set_pixel_shift(roll.pixel_shift)
+        elif chosen is None and not now.in_session:
+            self._shift_from = None
+        page.camera_part.setVisible(self._has_pixel_shift())
         page.start_note.setText(self._start_lines(preset, roll) if preset is not None and now.state in ("new", "existing") else "")
 
         # The roll folder is the session: a free name starts a new one, a roll is continued, any other folder is in the way.
         startable = (now.state == "new" and self._preset() is not None) or (now.state == "existing" and (now.own or self._preset()) is not None)
-        page.start_button.setEnabled(now.idle and self._prompt is None and not now.calibrating and not now.in_session and startable)
+        page.start_button.setEnabled(now.idle and self._prompt is None and not now.calibrating and not now.in_session and startable and not self._missing_devices())
         page.start_button.setText("Session running" if now.in_session else "Continue session" if now.state == "existing" else "Start new session")
         if now.in_session:
             page.note.setText(f"Scanning roll “{Path(self._session['folder']).name}”. End the session on Scan before starting another.")
         else:
-            page.note.setText(self._roll_note(now.folder, now.state, now.own, roll))
+            connect = f" Connect {self._connect_first()} to {'continue' if now.state == 'existing' else 'start'}." if startable and self._missing_devices() else ""
+            page.note.setText(self._roll_note(now.folder, now.state, now.own, roll) + connect)
         self._update_metadata_save()
 
     def _update_header(self, now: "Now", preset: Optional[Preset]) -> None:
@@ -626,5 +681,5 @@ class RollPart:
 
     def _set_header_title(self, step: str) -> None:
         """The step's title; the roll picker on the roll's steps only."""
-        self.header.picker.setVisible(step != "presets")
+        self.header.picker.setVisible(step not in ("presets", "cameras"))
         self.header.title.setText("Film presets" if step == "presets" else LABELS[step])

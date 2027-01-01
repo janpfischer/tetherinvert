@@ -21,16 +21,18 @@ window's behaviour for it; each declares the state it keeps in its `_init_…`:
     roll.py            the Roll page: the roll, its preset, metadata, the folder's rolls, the session
                        and how its flat field is settled; the roll picker over every step
     scan.py            the live view; the Scan column: the flat field's step, Scan, the frame counter, the session
-    frames.py          the strip, the live view or a frame shown, the keys
+    frames.py          the strip, the live view or a frame shown and magnified, the keys
     develop.py         the Develop page: a frame's base and corrections, its metadata
     finish.py          the Finish page: the prints, the contact sheet, the roll's metadata, rendering again, deleting RAW files
     presets.py         the Presets page: film presets by light, the one chosen; the calibration wizard
     devices.py         the camera and the light (a popover)
     lightroompanel.py  Lightroom Classic watching the roll (a popover)
     log.py             the status bar and the log's panel over the page
+    cameras.py         the Cameras page: the cameras tested, their profiles, testing the one connected
     helpmenu.py        the Help menu, and the doctor's report
 
-style.py has the look: colour tokens for light and dark, and the stylesheet made from them.
+style.py has the look: colour tokens for light and dark, and the stylesheet made from them;
+controls.py the camera's settings under the live view, and its magnification.
 """
 
 from __future__ import annotations
@@ -45,6 +47,7 @@ from PySide6.QtCore import QMetaObject, QSettings, QSize, Qt, QThread, Signal
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import QApplication, QHBoxLayout, QMainWindow, QMessageBox, QStackedWidget, QVBoxLayout, QWidget
 
+from .. import logfile
 from ..session import Preset, Roll
 from ..workers import LIGHT_OFF, Hardware, Renderer
 from . import style
@@ -52,11 +55,12 @@ from .develop import DevelopColumn, DevelopPart, FramePage, NoFramePage
 from .devices import DevicesPanel, DevicesPart
 from .finish import FinishPage, FinishPart
 from .frames import LIVE_AWAY_MS, LIVE_MS, FramesPart
+from .cameras import CamerasPage, CamerasPart
 from .helpmenu import HelpPart
 from .lightroompanel import LightroomPanel, LightroomPart
 from .log import LogBar, LogPart
 from .presets import PresetsPage, PresetsPart, WizardColumn
-from .rail import Popover, Rail
+from .rail import TIPS, Popover, Rail
 from .roll import RollHeader, RollPage, RollPart
 from .scan import LivePage, ScanColumn, ScanPart
 from .scrolling import Column, Scroll
@@ -89,10 +93,16 @@ def debuggable() -> None:
         sys.modules["debugpy"].debug_this_thread()
 
 
-class MainWindow(RollPart, ScanPart, FramesPart, DevelopPart, FinishPart, PresetsPart, DevicesPart, LightroomPart, LogPart, HelpPart, QMainWindow):
+class MainWindow(
+    RollPart, ScanPart, FramesPart, DevelopPart, FinishPart, PresetsPart, CamerasPart, DevicesPart, LightroomPart, LogPart, HelpPart, QMainWindow
+):
     """The parts come before QMainWindow, so their eventFilter is the one Qt calls."""
 
     ask_framing = Signal(object)
+    ask_hold = Signal(bool)  # a session runs or a preset is calibrated: the camera's Auto ISO off
+    ask_setting = Signal(str, str)  # ISO, aperture or shutter, picked under the live view or put on a preset's
+    ask_magnify = Signal(object, float, float)  # the live view magnified (camera.Magnification, or None) around a point
+    ask_on_camera = Signal(bool)  # the live view on the camera's own screen, or back here
     ask_calibrate = Signal(str, str, object, object, object)
     ask_calibrate_colour = Signal(object, str, str)  # own-rgb: roi, kind, the colour the operator has set the light to
     ask_shoot = Signal()  # the prompted shot of an own-rgb flat field or frame
@@ -111,6 +121,7 @@ class MainWindow(RollPart, ScanPart, FramesPart, DevelopPart, FinishPart, Preset
     ask_retag = Signal(str, object)
     ask_contact = Signal(str)
     ask_doctor = Signal()
+    ask_test_camera = Signal()
 
     def __init__(self, sim: bool = False) -> None:
         super().__init__()
@@ -119,13 +130,15 @@ class MainWindow(RollPart, ScanPart, FramesPart, DevelopPart, FinishPart, Preset
         self._busy = False  # the hardware thread is at a job
         self._pending = 0  # jobs of the render thread not finished yet
         self._framing: Optional[tuple] = LIGHT_OFF  # the framing light last asked of the hardware thread
+        self._holding = False  # whether the hardware thread was last asked to hold the camera's Auto ISO off
         self._step = "roll"  # the step shown (rail.STEPS, or presets)
         parts = (
             self._init_roll, self._init_scan, self._init_frames, self._init_develop, self._init_finish, self._init_presets, self._init_devices,
-            self._init_lightroom, self._init_help,
+            self._init_lightroom, self._init_cameras, self._init_help,
         )  # fmt: skip
         for part in parts:
             part()
+        logfile.prune()  # the files older than a month
         self._build()
         self._restore()
 
@@ -144,6 +157,7 @@ class MainWindow(RollPart, ScanPart, FramesPart, DevelopPart, FinishPart, Preset
         self._hardware.temperature.connect(self._on_temperature)
         self._hardware.exposure.connect(self._on_exposure)
         self._hardware.message.connect(self._say)
+        self._hardware.status.connect(self.log_bar.show)
         self._hardware.busy.connect(self._on_busy)
         self._hardware.calibration_step.connect(self._on_calibration_step)
         self._hardware.calibrated.connect(self._on_calibrated)
@@ -154,6 +168,8 @@ class MainWindow(RollPart, ScanPart, FramesPart, DevelopPart, FinishPart, Preset
         self._hardware.failed.connect(self._on_hardware_failed)
         self._hardware.doctor_line.connect(self._on_doctor_line)
         self._hardware.doctor_done.connect(self._on_doctor_done)
+        self._hardware.camera_tested.connect(self._on_camera_tested)
+        self.ask_test_camera.connect(self._hardware.test_camera)
         self._renderer.done.connect(self._on_written)  # every job of it that ends well has written files
         self._renderer.failed.connect(self._on_failed)
         self._renderer.finished.connect(self._on_render_finished)  # a method, so it runs on the window's thread
@@ -165,6 +181,16 @@ class MainWindow(RollPart, ScanPart, FramesPart, DevelopPart, FinishPart, Preset
         self._previewer.full.connect(self._on_full)
         self._previewer.sheet.connect(self._on_sheet)
         self.ask_framing.connect(self._hardware.set_framing)
+        self.ask_hold.connect(self._hardware.hold)
+        self.ask_setting.connect(self._hardware.set_setting)
+        self._hardware.setting_done.connect(self.live_page.camera_row.confirmed)
+        self.live_page.camera_row.asked.connect(self.ask_setting)
+        self.ask_magnify.connect(self._hardware.magnify)
+        self.live_page.camera_row.zoom_asked.connect(self._magnify)
+        self.ask_on_camera.connect(self._hardware.show_on_camera)
+        self.live_page.camera_row.screen_asked.connect(self.ask_on_camera)
+        self.view.magnify_at.connect(self._magnify_at)
+        self.view.pan.connect(self._pan)
         self.ask_calibrate.connect(self._hardware.calibrate)
         self.ask_calibrate_colour.connect(self._hardware.calibrate_colour)
         self.ask_shoot.connect(self._hardware.shoot)
@@ -208,7 +234,7 @@ class MainWindow(RollPart, ScanPart, FramesPart, DevelopPart, FinishPart, Preset
         style.apply(QApplication.instance())
         self.view, self.frame_view, self.strip = LiveView(), FrameView(), Strip()
         self.rail, self.header = Rail(), RollHeader()
-        self.roll_page, self.finish_page, self.presets_page = RollPage(), FinishPage(), PresetsPage()
+        self.roll_page, self.finish_page, self.presets_page, self.cameras_page = RollPage(), FinishPage(), PresetsPage(), CamerasPage()
         self.live_page, self.frame_page, self.no_frame = LivePage(self.view), FramePage(self.frame_view), NoFramePage()
         self.scan_page, self.develop_column, self.wizard_column = ScanColumn(), DevelopColumn(), WizardColumn()
         self.devices_panel, self.lightroom_panel, self.log_bar = DevicesPanel(), LightroomPanel(), LogBar()
@@ -255,7 +281,7 @@ class MainWindow(RollPart, ScanPart, FramesPart, DevelopPart, FinishPart, Preset
         row.addWidget(self.picture, 1)
         row.addWidget(self.side)
         self.body = QStackedWidget()
-        for page in (self.roll_page, self.workspace, self.finish_page, self.presets_page):
+        for page in (self.roll_page, self.workspace, self.finish_page, self.presets_page, self.cameras_page):
             self.body.addWidget(page)
         right = QVBoxLayout()
         right.setContentsMargins(0, 0, 0, 0)
@@ -279,6 +305,7 @@ class MainWindow(RollPart, ScanPart, FramesPart, DevelopPart, FinishPart, Preset
         """What each widget does when used. A checkable button's `clicked` goes to a lambda that takes
         `checked`: connected straight to a signal's emit, PySide picks clicked() without it."""
         self.rail.step.connect(self._go)
+        self._connect_cameras()
         self.rail.foot.connect(self._open_popover)
         roll = self.roll_page
         for edit in (roll.folder_edit, roll.roll_edit):
@@ -307,7 +334,7 @@ class MainWindow(RollPart, ScanPart, FramesPart, DevelopPart, FinishPart, Preset
         self.view.inset_clicked.connect(self._show)
         for bar in (self.live_page.live_orientation, self.frame_page.frame_orientation):
             bar.change.connect(self._orient)
-        self.strip.currentRowChanged.connect(lambda _row: self._show(self.strip.shown()))
+        self.strip.currentRowChanged.connect(lambda _row: self._look_at(self.strip.shown()))
         frame = self.frame_page
         self.frame_view.wants_full.connect(self._want_full)
         self.frame_view.tone_over.connect(self._over_tone)
@@ -363,6 +390,7 @@ class MainWindow(RollPart, ScanPart, FramesPart, DevelopPart, FinishPart, Preset
         lightroom.stop_button.clicked.connect(self._stop_lightroom)
         for box in (lightroom.lightroom_scans, lightroom.lightroom_prints):
             box.toggled.connect(self._update_buttons)
+        self.roll_page.pixel_shift_box.currentIndexChanged.connect(self._update_buttons)
 
     def _restore(self) -> None:
         s = self._settings
@@ -374,7 +402,10 @@ class MainWindow(RollPart, ScanPart, FramesPart, DevelopPart, FinishPart, Preset
         roll.negative_box.setChecked(s.value("negative", "false") == "true")
         roll.crop_box.setChecked(s.value("crop", "false") == "true")
         roll.compare_box.setChecked(s.value("compare", "false") == "true")
+        saved = str(s.value("pixel_shift", "0"))
+        self._set_pixel_shift(int(saved) if saved.isdigit() else 0)
         self.scan_page.countdown_box.setChecked(s.value("countdown", "false") == "true")
+        self.develop_column.clipping_indication_box.setChecked(s.value("clipping", "true") == "true")
         self.scan_page.countdown_seconds.setValue(int(s.value("countdown_seconds", 3)))
         self.lightroom_panel.lightroom_scans.setChecked(s.value("lightroom_scans", "true") == "true")
         self.lightroom_panel.lightroom_prints.setChecked(s.value("lightroom_prints", "true") == "true")
@@ -394,6 +425,8 @@ class MainWindow(RollPart, ScanPart, FramesPart, DevelopPart, FinishPart, Preset
         s.setValue("negative", "true" if roll.negative_box.isChecked() else "false")
         s.setValue("crop", "true" if roll.crop_box.isChecked() else "false")
         s.setValue("compare", "true" if roll.compare_box.isChecked() else "false")
+        s.setValue("pixel_shift", self.roll_page.pixel_shift_box.currentData())  # as chosen, offered now or not
+        s.setValue("clipping", "true" if self.develop_column.clipping_indication_box.isChecked() else "false")
         s.setValue("countdown", "true" if self.scan_page.countdown_box.isChecked() else "false")
         s.setValue("countdown_seconds", self.scan_page.countdown_seconds.value())
         s.setValue("lightroom_scans", "true" if self.lightroom_panel.lightroom_scans.isChecked() else "false")
@@ -427,7 +460,7 @@ class MainWindow(RollPart, ScanPart, FramesPart, DevelopPart, FinishPart, Preset
             self._cancel_countdown()
         self._step = step
         wizard = step == "presets" and self._calibrating()
-        pages = {"roll": self.roll_page, "finish": self.finish_page, "presets": self.presets_page}
+        pages = {"roll": self.roll_page, "finish": self.finish_page, "presets": self.presets_page, "cameras": self.cameras_page}
         self.strip.setVisible(not wizard)  # the live view takes its height
         self.body.setCurrentWidget(self.workspace if wizard or step not in pages else pages[step])
         if step == "develop":
@@ -438,6 +471,8 @@ class MainWindow(RollPart, ScanPart, FramesPart, DevelopPart, FinishPart, Preset
             self.side.setCurrentWidget(self._sides[step])
         self.rail.set_current(step)
         self._set_header_title(step)
+        if step == "cameras":
+            self.cameras_page.show_cameras(self._connected_model())
         self._update_devices()  # needed here or not
         self._ask_sheet()  # the contact sheet's pages, made while Finish is shown
         # The live view is polled fast only where it is shown: the camera has other work while a frame is looked at.
@@ -448,9 +483,11 @@ class MainWindow(RollPart, ScanPart, FramesPart, DevelopPart, FinishPart, Preset
         self._popovers[name].show_beside(self.rail.buttons[name])
 
     def _update_rail(self) -> None:
-        """The counts on the rail: frames scanned on Scan, frames to print on Develop."""
+        """The counts on the rail: frames scanned on Scan, frames to print on Develop; and Scan open or not."""
         count = len(self.strip.numbers()) - 1
         self.rail.buttons["scan"].set_badge(str(count) if count else "")
+        self.rail.buttons["scan"].setEnabled(self._scan_open())
+        self.rail.buttons["scan"].setToolTip(TIPS["scan"] if self._scan_open() else f"Connect {self._connect_first()} to scan")
         self.rail.buttons["develop"].set_badge(str(self._due) if self._due else "", accent=True)
 
     def _update_buttons(self) -> None:
@@ -471,24 +508,40 @@ class MainWindow(RollPart, ScanPart, FramesPart, DevelopPart, FinishPart, Preset
             has_raws=self._has_raws(),
         )
         self._update_framing(now)
+        self.live_page.camera_row.set_locked(now.in_session or not now.idle)  # a session shoots at its preset's
+        self.live_page.camera_row.set_busy(not now.idle)
         self._update_roll_page(now)
         self._update_scan_page(now)
         self._update_finish_page(now)
         self._update_lightroom(now)
         self._update_presets_page(now)
         self._update_develop_column()  # which the corrections also update as they are made
-        self._update_devices()
+        self._show_light()  # which another roll's preset may not need
         self._update_help(now)
+        self._update_cameras_page(now)
         self._update_rail()
 
     def _update_framing(self, now: Now) -> None:
         """The Scanlight lit for framing only while it is framed by: in a session at its preset's level,
-        in the calibration wizard at the wizard's; off otherwise.
+        in the calibration wizard at the wizard's; off otherwise. Both keep the camera's Auto ISO off.
         Asked of the hardware thread only when it changes."""
         light = self._session_preset().framing_light() if now.in_session else self._wizard_light if now.calibrating else LIGHT_OFF
         if light != self._framing:
             self._framing = light
             self.ask_framing.emit(light)
+        holding = now.in_session or now.calibrating
+        if holding != self._holding:
+            self._holding = holding
+            self.ask_hold.emit(holding)
+            if now.in_session:  # the session's ISO and aperture, shown under the live view from its start
+                self._ask_settings_of(self._session_preset())
+
+    def _ask_settings_of(self, preset: Preset) -> None:
+        """Put the camera on a preset's ISO and aperture, where TetherInvert sets them: as a session
+        starts, and as Recalibrate opens. The jobs set them again before they shoot."""
+        for key, value in (("iso", preset.iso), ("aperture", preset.aperture)):
+            if value and key not in preset.by_hand:
+                self.ask_setting.emit(key, value)
 
     def _confirm(self, title: str, text: str) -> bool:
         """A yes-or-no question. Every question to the operator is a method of its own, so the tests can answer it."""

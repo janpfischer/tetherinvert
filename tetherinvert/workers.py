@@ -17,7 +17,7 @@ from typing import Optional
 from PySide6.QtCore import QObject, QTimer, Signal, Slot
 
 from . import orient, paths
-from .calibrate import CalibrationError, Roi
+from .calibrate import CalibrationError, Roi, shutter_name
 from .camera import CARD_COPY
 from .diagnose import take_test_shot, versions
 from .flatfield import FlatFieldError
@@ -25,6 +25,7 @@ from .session import (
     MISSING,
     NEEDS_SCANLIGHT,
     NO_LIGHT_LABEL,
+    ManualIso,
     NoLight,
     Preset,
     PresetStore,
@@ -68,8 +69,10 @@ class Hardware(QObject):
     frame = Signal(bytes)
     devices = Signal(str, str)
     temperature = Signal(object)  # the Scanlight's LED temperature in °C, None when it has sent none
-    exposure = Signal(dict)  # iso, shutter, aperture as the camera reports them; None where it cannot
+    exposure = Signal(dict)  # iso, shutter, aperture as the camera reports them (None where it cannot), their choices, which are fixed, its magnifications, its own screen
+    setting_done = Signal(str, str, bool)  # a setting asked from the window: (key, value, whether the camera took it)
     message = Signal(str)
+    status = Signal(str)  # a passing state, shown and not logged: a pixel-shift set's shots coming in
     busy = Signal(bool)
     calibration_step = Signal(object)  # a calibrate.Step: a shot with its histogram, or the shutter solved
     calibrated = Signal(str, str)  # the end of a calibration: (the preset's name, "") once saved, ("", why not) otherwise
@@ -82,6 +85,7 @@ class Hardware(QObject):
     colour_shot = Signal(str, object, str)  # a colour of an own-rgb calibration: (letter, its ColourShot as a dict, "") or (letter, None, why not)
     doctor_line = Signal(str)  # a line of the doctor's report (diagnose.py), as it is found
     doctor_done = Signal(bool)  # the report is complete: whether the test shot decodes
+    camera_tested = Signal(str, str)  # Cameras › Test connected camera… is over: (the model tested, "") or ("", why not)
 
     def __init__(self, sim: bool) -> None:
         super().__init__()
@@ -98,6 +102,8 @@ class Hardware(QObject):
         self._framing: Optional[tuple] = LIGHT_OFF  # None: an own light's preset, nothing is sent
         self._frame_scan = None  # an own-rgb frame between its shots (session.FrameScan)
         self._flat: Optional[dict] = None  # an own-rgb flat field between its shots: folder, preset, planes, worked
+        self._holding = False  # a session runs or a preset is calibrated: the camera's Auto ISO stays off
+        self._held: Optional[ManualIso] = None  # what puts it back on: on the camera it was switched off on
         # Set by the window's Stop, straight from its thread: this thread is busy calibrating then,
         # and a queued signal would only arrive once the calibration is over.
         self.stop_calibration = threading.Event()
@@ -115,8 +121,20 @@ class Hardware(QObject):
         if self._frame_scan is not None:  # a window closed mid-frame: nothing of the frame stays in raw/
             self._frame_scan.cancel()
             self._frame_scan = None
+        self.hold(False)
         self._drop("light", say=False)
         self._drop("camera", say=False)
+
+    @Slot(bool)
+    def hold(self, on: bool) -> None:
+        """While a session runs or a preset is calibrated, the camera's Auto ISO is off (ManualIso);
+        afterwards it is put back as it was. A camera connected meanwhile is held as it arrives."""
+        self._holding = on
+        if on and self._held is None and self._camera is not None:
+            self._held = ManualIso(self._camera, self.message.emit).__enter__()
+        elif not on and self._held is not None:
+            held, self._held = self._held, None
+            held.__exit__(None, None, None)
 
     @Slot(int)
     def set_interval(self, ms: int) -> None:
@@ -138,6 +156,7 @@ class Hardware(QObject):
             self._light = None
         else:
             self._camera = None
+            self._held = None  # gone with its camera: a camera that comes back is held anew
         self._labels[which] = NOT_CONNECTED
         self._next_try[which] = time.monotonic() + 2.0
         if say:
@@ -174,6 +193,9 @@ class Hardware(QObject):
                     camera = open_camera(self._rig)
                     live = "" if getattr(camera, "has_live_view", True) else " (no live view: frame and focus on the camera)"
                     self._labels["camera"], self._camera = camera.model + live, camera
+                    for note in getattr(camera, "notes", []):  # what opening it changed: RAW only, the live view's size
+                        self.message.emit(note)
+                    self.hold(self._holding)
                     self._missed = 0
                     self._next_exposure = 0.0
                     self._card_check = time.monotonic() + 5.0  # the body reports a changed setting only after a moment
@@ -191,10 +213,72 @@ class Hardware(QObject):
 
     def _report_exposure(self) -> None:
         self._next_exposure = time.monotonic() + 3.0
+        camera, keys = self._camera, ("iso", "shutter", "aperture")
         try:
-            self.exposure.emit({key: self._camera.get(key) for key in ("iso", "shutter", "aperture")})
+            report = {key: camera.get(key) for key in keys}
+            report["choices"] = {key: getattr(camera, "choices", lambda key: [])(key) for key in keys}
+            report["fixed"] = {key: getattr(camera, "fixed", lambda key: False)(key) for key in keys}
+            report["magnifications"] = getattr(camera, "magnifications", lambda: [])()
+            report["magnified"] = getattr(camera, "magnified", None)
+            report["battery"] = getattr(camera, "battery", lambda: None)()
+            report["model"] = getattr(camera, "model", "")
+            report["mode"] = getattr(camera, "mode", lambda: None)()
+            report["camera_screen"] = bool(getattr(camera, "camera_screen", None))
+            report["on_camera"] = getattr(camera, "on_camera", None) is not None
+            self.exposure.emit(report)
         except Exception:
             pass
+
+    @Slot(object, float, float)
+    def magnify(self, step, x: float, y: float) -> None:
+        """The live view magnified at `step` (camera.Magnification) around (x, y), fractions of the
+        camera's frame; None: the whole frame again."""
+        if self._camera is None or not hasattr(self._camera, "magnify"):
+            return
+        try:
+            if not self._camera.magnify(step, (x, y)):
+                self.message.emit("The camera did not magnify its live view.")
+        except Exception as exc:
+            self.failed.emit(str(exc))
+        self._report_exposure()
+
+    @Slot(bool)
+    def show_on_camera(self, on: bool) -> None:
+        """The live view on the camera's own screen, its dials its own again (True); or back here."""
+        if self._camera is None or not hasattr(self._camera, "show_on_camera"):
+            return
+        try:
+            if not self._camera.show_on_camera(on):
+                self.message.emit("The camera did not show its live view on its own screen." if on else "The camera did not give its live view back.")
+        except Exception as exc:
+            self.failed.emit(str(exc))
+        self._report_exposure()
+
+    @Slot(str, str)
+    def set_setting(self, key: str, value: str) -> None:
+        """ISO, aperture or shutter, as picked under the live view. Between jobs only: a job holds
+        this thread, so a pick waits for it to end (and the window does not offer one meanwhile)."""
+        took = False
+        if self._camera is not None:
+            try:
+                if key in getattr(self._camera, "first_shot", ()) and self._camera.fixed(key):  # its first shot frees it
+                    self.busy.emit(True)
+                    try:
+                        if self._camera.unlock():
+                            self.message.emit("One shot taken and deleted: this camera lets its settings be set only after its first shot.")
+                    finally:
+                        self.busy.emit(False)
+                took = self._camera.set(key, value)
+            except Exception as exc:
+                self.failed.emit(str(exc))
+        if self._camera is not None and not took:
+            name = {"iso": "ISO", "aperture": "aperture", "shutter": "shutter"}[key]
+            fixed = getattr(self._camera, "fixed", lambda key: False)(key)
+            shown = shutter_name(value) if key == "shutter" else value
+            self.message.emit(f"The camera did not take {name} {shown}" + (": it is fixed on the camera." if fixed else "."))
+        self.setting_done.emit(key, value, took)
+        if self._camera is not None:
+            self._report_exposure()
 
     def _check_light(self) -> None:
         """Between jobs nothing else talks to the light, so a pulled cable would go unnoticed
@@ -225,8 +309,8 @@ class Hardware(QObject):
                     self.message.emit(CARD_COPY)
             except Exception:
                 pass
-        if not getattr(camera, "has_live_view", True):
-            return
+        if not getattr(camera, "has_live_view", True) or getattr(camera, "on_camera", None) is not None:
+            return  # none, or on the camera's own screen: asked for here, it would be taken back
         try:
             data = camera.preview()
         except Exception:
@@ -306,7 +390,8 @@ class Hardware(QObject):
 
     def _scan(self, scanner: Scanner, folder: str, preset: Preset, retake: bool, settings: dict) -> None:
         roll = Roll.open(Path(folder))
-        roll.set_settings(**{key: settings[key] for key in ("rect", "crop", "flatfield", "compare")})  # the window's, stored by the job that uses them
+        kept = ("rect", "crop", "flatfield", "compare", "pixel_shift")
+        roll.set_settings(**{key: settings[key] for key in kept if key in settings})  # the window's, stored by the job that uses them
         shots = scanner.begin_scan(roll, preset, retake, orientation=settings.get("orientation"), number=settings.get("number"))
         if shots.prompted:  # own-rgb: each shot waits for the operator, as its own job (`shoot`)
             self._frame_scan = shots
@@ -316,7 +401,7 @@ class Hardware(QObject):
             set_by_hand(scanner.camera, preset.kind, "O")  # only the simulator
             while not shots.complete:
                 self.message.emit(f"Exposing {shots.next_letter}…")
-                shots.shoot()
+                shots.shoot(self.status.emit)
             frame = shots.finish()
         finally:
             shots.cancel()
@@ -341,7 +426,7 @@ class Hardware(QObject):
         set_by_hand(scanner.camera, preset.kind, letter)  # only the simulator
         try:
             with film_removed(scanner.camera):
-                planes, worked = scanner.flat_colour(preset, letter)
+                planes, worked = scanner.flat_colour(preset, letter, pixel_shift=Roll.open(Path(flat["folder"])).pixel_shift)
         except WrongColour as exc:
             self.prompt.emit("flat", letter, str(exc))
             return
@@ -363,7 +448,7 @@ class Hardware(QObject):
         set_by_hand(scanner.camera, shots.preset.kind, letter)  # only the simulator
         self.message.emit(f"Exposing {EXPOSURES[letter].name}…")
         try:
-            shots.shoot()
+            shots.shoot(self.status.emit)
         except WrongColour as exc:
             self.prompt.emit("scan", letter, str(exc))
             return
@@ -412,6 +497,40 @@ class Hardware(QObject):
                 self._report_exposure()
             self.busy.emit(False)
             self.doctor_done.emit(decodes)
+
+    @Slot()
+    def test_camera(self) -> None:
+        """Cameras › Test connected camera…: the connected camera tested (profiles.py), its profile saved and
+        applied to it at once. Ends with `camera_tested`."""
+        from .profiles import ProfileStore, test_camera
+
+        self._connect()
+        if self._camera is None or not hasattr(self._camera, "test_shot"):
+            problem = MISSING["camera"] if self._camera is None else "Only a real camera can be tested."
+            self.failed.emit(problem)
+            self.camera_tested.emit("", problem)
+            return
+        self.busy.emit(True)
+        held, self._held = self._held, None  # the test switches Auto ISO itself, and puts it back
+        try:
+            profile = test_camera(self._camera, self.message.emit)
+            ProfileStore().save(profile)
+            self._camera.notes = []
+            self._camera.apply_profile(profile)
+            for note in self._camera.notes:
+                self.message.emit(note)
+            self.camera_tested.emit(profile.model, "")
+        except Exception as exc:
+            self.failed.emit(f"The camera test failed: {exc}")
+            self.camera_tested.emit("", str(exc))
+            self._drop_silent_devices()
+        finally:
+            self._held = held
+            self.hold(self._holding)
+            self.set_framing(self._framing)
+            if self._camera is not None:
+                self._report_exposure()
+            self.busy.emit(False)
 
     def _job(self, work, kind: Optional[str] = None) -> Optional[str]:
         """Runs a job on a Scanner made from what is connected. A Scanlight kind needs both devices,

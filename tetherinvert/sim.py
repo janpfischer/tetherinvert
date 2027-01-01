@@ -23,9 +23,12 @@ import numpy as np
 import tifffile
 
 from . import paths
+from .camera import EXTRA_SHOTS, CameraError, Magnification, wrong_set
 from .kinds import EXPOSURES
+from .pixelshift import OFFSETS
 
 SENSOR = (2000, 3000)  # rows, columns; RGGB
+UNSTEADY_PX = 0.4  # how far the film creeps from one shot of an unsteady pixel-shift set to the next
 BLACK, WHITE = 512, 16383
 RESPONSE = np.array([0.010, 0.045, 0.110], np.float32)  # clear-light signal per LED count per second, ISO 100
 WHITE_RESPONSE = np.array([0.020, 0.032, 0.026], np.float32)
@@ -224,6 +227,7 @@ class Bench:
     def camera(self) -> "SimCamera":
         camera = SimCamera(self.lamp or self.light, falloff=(0.20, 0.15, 0.25))  # uneven light, so the flat field has work to do
         camera.manual_lens = os.environ.get("TETHERINVERT_SIM_MANUAL_LENS") == "1"
+        camera.pixel_shift = int(os.environ.get("TETHERINVERT_SIM_PIXEL_SHIFT") or 0)  # stands in for the camera's menu
         camera.pictures = pictures(os.environ.get("TETHERINVERT_SIM_PICTURES"))
         return camera
 
@@ -249,10 +253,44 @@ class SimCamera:
         self._cache: dict[tuple[int, int, int, Optional[Path]], np.ndarray] = {}
         self.frame = 1  # the negative in the holder: the roll's first
         self.shake = shake  # (dx, dy) in pixels: green is displaced by +shake, blue by -shake
+        self.pixel_shift = 0  # the camera menu's Pixel Shift: shots per release, 0 off
+        self.unsteady = 0  # this many pixel-shift sets to come move: the film creeps UNSTEADY_PX from shot to shot
         self.last_name = "capt_SIM00001.DNG"
+        self.notes: list[str] = []  # what opening it changed (GphotoCamera): a simulator has nothing to change
+        self.magnified: Optional[Magnification] = None
+        self.charge: Optional[int] = 80  # the battery in %, as a body reports it
+        self.exposure_mode = "M"  # as the body names it; the operator turns it
+        self._zoom_point = (0.5, 0.5)
+        self.camera_screen: Optional[str] = "simulated"  # as if its test found how it shows the live view on its own screen
+        self.on_camera: Optional[str] = None
 
     def open(self) -> None:
         pass
+
+    def fixed(self, key: str) -> bool:
+        return False
+
+    def battery(self) -> Optional[int]:
+        return self.charge
+
+    def mode(self) -> Optional[str]:
+        return self.exposure_mode
+
+
+    def magnifications(self) -> list[Magnification]:
+        """100 % shows 640 sensor pixels across, as many as the live view has; 200 % half that."""
+        return [Magnification("640", 100.0, None, 640 / SENSOR[1]), Magnification("320", 200.0, None, 320 / SENSOR[1])]
+
+    def magnify(self, step: Optional[Magnification], point: tuple[float, float] = (0.5, 0.5)) -> bool:
+        self.magnified, self._zoom_point, self.on_camera = step, point, None
+        return True
+
+    def show_on_camera(self, on: bool, via: Optional[str] = None) -> bool:
+        """Whatever is asked of it next takes the live view back, as GphotoCamera's do."""
+        self.on_camera = (via or self.camera_screen) if on else None
+        if on:
+            self.magnified = None
+        return True
 
     def keeps_card_copy(self) -> bool:
         return False
@@ -269,7 +307,7 @@ class SimCamera:
     def set(self, key: str, value: str) -> bool:
         if value not in self.choices(key) or value == "Bulb":
             return False
-        self._settings[key] = value
+        self._settings[key], self.on_camera = value, None
         return True
 
     def _film(self, height: int, width: int) -> np.ndarray:
@@ -313,16 +351,44 @@ class SimCamera:
         return sorted((key, value) for key, value in self._settings.items() if self.get(key))
 
     def capture(self, stem: Path, check: bool = True) -> Path:
-        r, g, b, w = self._light.color
+        self.magnified = self.on_camera = None  # a shot leaves magnification and the camera's screen, as GphotoCamera's do
+        if self.pixel_shift and check:  # a whole set came: the real camera refuses it so (camera.py)
+            raise CameraError(EXTRA_SHOTS)
+        self._advance(stem)
+        return self._still(stem)
+
+    def capture_set(self, stem: Path, shots: int, progress=lambda done, total: None) -> list[Path]:
+        """One release with Pixel Shift on: the sensor moved by a pixel between the shots, as OFFSETS has it."""
+        self.magnified = self.on_camera = None
+        if self.pixel_shift != shots:
+            raise CameraError(wrong_set(self.pixel_shift or 1, shots))
+        self._advance(stem)
+        creep = UNSTEADY_PX if self.unsteady else 0.0
+        self.unsteady = max(0, self.unsteady - 1)
+        files = []
+        for index, (dx, dy) in enumerate(OFFSETS[shots]):
+            files.append(self._still(Path(f"{stem}_{index + 1}"), (dx + creep * index, float(dy))))
+            progress(index + 1, shots)
+        return files
+
+    def _advance(self, stem: Path) -> None:
+        """The next negative into the holder, when a still is named for another frame than the last."""
         frame, _, letter = Path(stem).name.rpartition("_")
         if frame and letter in EXPOSURES:
             if self._shooting is not None and frame != self._shooting:
                 self.frame += 1
             self._shooting = frame
+
+    def _still(self, stem: Path, sensor: tuple[float, float] = (0.0, 0.0)) -> Path:
+        """One shot as a Bayer DNG, its sensor `sensor` (x, y) pixels from where it rests."""
+        r, g, b, w = self._light.color
         film = self._film(*SENSOR)
         if any(self.shake) and (g or b) and not r:  # the film drifts between the three exposures
             sign = 1.0 if g else -1.0
             matrix = np.float32([[1, 0, sign * self.shake[0]], [0, 1, sign * self.shake[1]]])
+            film = cv2.warpAffine(film, matrix, (SENSOR[1], SENSOR[0]), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+        if any(sensor):  # the sensor moved: photosite (y, x) sees the film at (y + sensor y, x + sensor x)
+            matrix = np.float32([[1, 0, -sensor[0]], [0, 1, -sensor[1]]])
             film = cv2.warpAffine(film, matrix, (SENSOR[1], SENSOR[0]), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
         signal = self._signal(film)
         cfa = np.empty(SENSOR, np.float32)  # each photosite sees the scene at its own position
@@ -349,6 +415,15 @@ class SimCamera:
         return path
 
     def preview(self) -> Optional[bytes]:
-        display = np.clip(4.0 * self._signal(self._film(426, 640)), 0.0, 1.0) ** (1 / 2.2)  # a camera brightens its live view
+        self.on_camera = None
+        film = self._film(426, 640)
+        if self.magnified is not None:  # a window of the sensor-sized film around the point, at its pixels
+            whole = self._film(*SENSOR)
+            across = int(self.magnified.value)
+            down = across * 426 // 640
+            left = int(np.clip(self._zoom_point[0] * SENSOR[1] - across / 2, 0, SENSOR[1] - across))
+            top = int(np.clip(self._zoom_point[1] * SENSOR[0] - down / 2, 0, SENSOR[0] - down))
+            film = cv2.resize(whole[top : top + down, left : left + across], (640, 426), interpolation=cv2.INTER_LINEAR)
+        display = np.clip(4.0 * self._signal(film), 0.0, 1.0) ** (1 / 2.2)  # a camera brightens its live view
         ok, jpeg = cv2.imencode(".jpg", cv2.cvtColor((display * 255).astype(np.uint8), cv2.COLOR_RGB2BGR))
         return jpeg.tobytes() if ok else None

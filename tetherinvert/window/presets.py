@@ -56,11 +56,11 @@ def method(kind: str) -> tuple[str, bool]:
 
 
 def summary(kind: Kind) -> str:
-    """A list row's second line: the film and its shots per frame."""
+    """A list row's second line: the film and its exposures per frame."""
     if not kind.colour:
         return "Black and white"
-    shots = len(kind.exposures)
-    return f"Colour · {shots} shot{'s' if shots != 1 else ''}"
+    count = len(kind.exposures)
+    return f"Colour · {count} exposure{'s' if count != 1 else ''}"
 
 
 def divider() -> QFrame:
@@ -125,7 +125,7 @@ class MethodMark(QWidget):
 
 
 class PresetRow(QPushButton):
-    """A preset in the list: the mark of how it scans, its name, film type and shots, and the date it was calibrated. A
+    """A preset in the list: the mark of how it scans, its name, film type and exposures, and the date it was calibrated. A
     checkable button, so it takes the keyboard and says it is chosen; laid out inside, so it is as
     big as its layout (a button's own size hint knows only its text)."""
 
@@ -537,6 +537,7 @@ class PresetsPart:
     def _recalibrate(self) -> None:
         preset = self._preset()
         if preset is not None:
+            self._ask_settings_of(preset)  # from where it was calibrated; changed under the live view if wanted
             self._open_wizard(Wizard.recalibrate(preset), preset.framing_light())
 
     def _open_wizard(self, wizard: Wizard, light: tuple) -> None:
@@ -561,6 +562,12 @@ class PresetsPart:
             panel.load(wizard)
         wizard.camera = self._camera_connected and bool(self._camera)
         wizard.unknown = tuple(key for key in QUESTIONS if not self._camera.get(key)) if wizard.camera else ()
+        showing = wizard.step
+        wizard.fit()
+        if wizard.step is not showing:  # W2 left out while it was shown: on to the rectangle
+            panel.load(wizard)
+            if wizard.step.base_tool:
+                self._go("presets")
         if wizard.step.base_tool and wizard.state == EDITING:
             wizard.rect = self.view.rects["base"]
         taken = None if wizard.fixed or not wizard.name.strip() else self._store.find(wizard.name)

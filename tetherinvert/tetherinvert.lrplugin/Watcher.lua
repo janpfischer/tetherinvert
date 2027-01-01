@@ -91,6 +91,7 @@ Watcher.FIELDS = {
   { 'scanLight', 'tetherinvertScan', 'Light' },
   { 'scanPreset', 'tetherinvertScan', 'Preset' },
   { 'scanExposure', 'tetherinvertScan', 'Exposure' },
+  { 'scanPixelShift', 'tetherinvertScan', 'PixelShift' },
   { 'scanFlatField', 'tetherinvertScan', 'FlatField' },
   { 'scanTime', 'tetherinvertScan', 'Scanned' },
   { 'scanBase', 'tetherinvertScan', 'Base' },
